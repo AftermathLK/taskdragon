@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.1 (2026-11-02)
+
+- **Maintenance tasks can notify a phone.** The maintenance task editor has a **Phone notification** field under *Who*, with the same choices as a task's phone reminder: whoever it's assigned to, a companion-app phone or tablet, or (administrators) any `notify.*` service. It gets the task's Due soon, Overdue and Triggered notifications. Tasks without one keep using the notify service in the maintenance settings.
+- **Pick an NFC tag from a list.** The maintenance task editor lists Home Assistant's tags by name. **Another tag ID…** still takes a pasted ID.
+- The Brain Dump bar is hidden on maintenance, as it already was on the wishlist.
+- **Wishlist quantity.** An item can be for several of the same thing (*×4* on the card). Target and paid prices are for one; spending and price-protection refunds count all of them (*$40.00 less than you paid … for all 4*).
+- **Paste a product link to add it.** A link in **Add an idea**, or in the full form's name or store link, fills in the product's name and photo from the store's page (without the store's own name around it) and starts tracking that store. A store that blocks the lookup still gets a name from the link where it has one.
+- Backups' `hardware_bindings_bridge` now lists the notify services that task reminders and maintenance notifications use.
+- Database schema 7: `notify_target` on maintenance tasks, `quantity` on wishlist items.
+
 ## 1.5.0 (2026-11-01)
 
 - **Phone reminders on tasks.** The task editor has a **Phone reminder** field. It lists the phones and tablets that have the Home Assistant companion app, plus "whoever it's assigned to". The reminder goes out on the due date at the time you pick, or at the due time, and again every time the task repeats. Each notification has **Done** and **Snooze 60 min** buttons that act as the person whose phone it was. Administrators can also pick any other `notify.*` service. A reminder set after its time waits for the next occurrence. One that Home Assistant couldn't send on time is dropped once it's more than six hours late.

@@ -102,6 +102,7 @@ TASK_SCHEMA = vol.Schema(
         vol.Optional("rotation"): vol.All([_text(255)], vol.Length(max=20)),
         vol.Optional("nfc_tag_id"): vol.Any(None, _text(128)),
         vol.Optional("require_nfc"): bool,
+        vol.Optional("notify_target"): vol.Any(None, _text(130)),
         vol.Optional("on_complete_action"): vol.Any(
             None,
             vol.Schema(

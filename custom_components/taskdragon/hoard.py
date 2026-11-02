@@ -91,8 +91,10 @@ from .price_tracker import (
     check_url,
     extract_offer,
     filter_deals,
+    name_from_url,
     parse_reddit_deals,
     parse_rss_deals,
+    product_name,
     reddit_url,
     retailer_name,
     search_links,
@@ -137,7 +139,9 @@ _EDITABLE_ITEM = (
     "title", "spec_notes", "priority", "target_price", "status", "barcode", "brand", "model", "image_url",
     "recipient_name", "gift_for_person_id", "stealth_mode", "hiding_spot", "watch_keyword_deals", "deal_query",
     "deal_max_price", "paid_price", "purchase_date", "purchase_store", "protection_days", "impulse_cooldown", "section_id",
+    "quantity",
 )
+MAX_QUANTITY = 999
 _EDITABLE_SECTION = (
     "name", "kind", "icon", "budget", "event_date", "repeats_yearly", "recipient_name", "gift_for_person_id", "stealth_mode", "position",
     "parent_id",
@@ -167,6 +171,14 @@ def _money(value: Any, label: str = "Prices") -> float | None:
     if number < 0 or number >= 10_000_000:
         raise PlannerError("invalid", f"{label} must be between 0 and 10,000,000")
     return number
+
+
+def _quantity(item: Mapping[str, Any]) -> int:
+    """How many of an item are wanted; prices (target, paid) are for one."""
+    try:
+        return max(1, int(item.get("quantity") or 1))
+    except (TypeError, ValueError):
+        return 1
 
 
 def _person(value: Any) -> str | None:
@@ -245,9 +257,10 @@ def alert_message(alert: Mapping[str, Any], currency: str = "$") -> str:
     if kind == "protection":
         days = int(alert.get("days_since_purchase") or 0)
         when = "today" if days <= 0 else ("1 day ago" if days == 1 else f"{days} days ago")
+        count = int(alert.get("quantity") or 1)
         return (
             f"💰 Price Drop Alert! {title} dropped to {price} at {retailer} "
-            f"({money_text(alert['savings'], currency)} less than you paid {when}) — Claim your price adjustment!"
+            f"({money_text(alert['savings'], currency)} less than you paid {when}{f' for all {count}' if count > 1 else ''}) — Claim your price adjustment!"
         )
     if kind == "target":
         text = f"🎯 {title} is {price} at {retailer} — at or below your {money_text(alert.get('target_price'), currency)} target."
@@ -681,7 +694,7 @@ class HoardManager:
         occasion = section.get("_parent") or section
         upcoming = next_occurrence(occasion.get("event_date"), bool(occasion.get("repeats_yearly")), today)
         owned = [i for i in items if i["status"] in HOARD_OWNED_STATUSES]
-        spent = round(sum(float(i["paid_price"]) for i in owned if i.get("paid_price") is not None), 2)
+        spent = round(sum(float(i["paid_price"]) * _quantity(i) for i in owned if i.get("paid_price") is not None), 2)
         return {
             "id": section["id"],
             "kind": section["kind"],
@@ -852,7 +865,7 @@ class HoardManager:
             days_left = (ends - today).days
             claim = None
             if days_left >= 0 and item.get("paid_price") is not None and best_price is not None and best_price < float(item["paid_price"]) - 0.009:
-                claim = {"price": best_price, "retailer": best["retailer_name"], "url": best["url"], "savings": round(float(item["paid_price"]) - best_price, 2)}
+                claim = {"price": best_price, "retailer": best["retailer_name"], "url": best["url"], "savings": round((float(item["paid_price"]) - best_price) * _quantity(item), 2)}
             protection = {
                 "days": int(item["protection_days"]),
                 "ends": ends.isoformat(),
@@ -894,6 +907,7 @@ class HoardManager:
             "deal_query": item.get("deal_query"),
             "deal_max_price": item.get("deal_max_price"),
             "deals_checked_at": item.get("deals_checked_at"),
+            "quantity": _quantity(item),
             "paid_price": item.get("paid_price"),
             "purchase_date": item.get("purchase_date"),
             "purchase_store": item.get("purchase_store"),
@@ -974,6 +988,11 @@ class HoardManager:
                 out[key] = self.box.encrypt(text) if text else None
             elif key == "purchase_date":
                 out[key] = _day(value, "The purchase date")
+            elif key == "quantity":
+                try:
+                    out[key] = max(1, min(MAX_QUANTITY, int(value or 1)))
+                except (TypeError, ValueError) as err:
+                    raise PlannerError("invalid", "Quantity must be a whole number") from err
             elif key == "protection_days":
                 if value in (None, "", 0):
                     out[key] = None
@@ -1118,6 +1137,44 @@ class HoardManager:
     # ------------------------------------------------------------------
     # Store links
     # ------------------------------------------------------------------
+    async def preview_url(self, plan_id: str, url: Any, actor: Actor) -> dict[str, Any]:
+        """Read a product page before the item exists, so a pasted link can fill in its name and photo.
+
+        A store that refuses the lookup still gets a name from the link itself when it has one.
+        """
+        await self._require_plan(plan_id, actor)
+        try:
+            clean_url = check_url(url)
+        except UnsafeUrl as err:
+            raise PlannerError("invalid", str(err)) from err
+        self._spend(self._fetch_limit, actor)
+        found = None
+        error = None
+        try:
+            page = await self.fetcher.get(clean_url, headers=BROWSER_HEADERS, max_bytes=MAX_PAGE_BYTES, truncate=True)
+            found = await self._blocking(extract_offer, page.body, page.url, page.charset, None)
+        except FetchError as err:
+            error = f"The store refused the lookup (HTTP {err.status})" if err.blocked else str(err)
+        except Exception:  # noqa: BLE001 - a page that breaks the parser just has no details
+            _LOGGER.exception("Reading the product name from %s failed", _host(clean_url))
+            error = "The page couldn't be read"
+        title = product_name(found.title, clean_url) if found else None
+        image = None
+        if found and found.image:
+            try:
+                image = _https(found.image)
+            except PlannerError:
+                image = None  # a product photo on a private or plain-http address is ignored
+        return {
+            "url": clean_url,
+            "retailer": retailer_name(clean_url),
+            "title": title or name_from_url(clean_url),
+            "from_page": bool(title),
+            "price": found.price if found else None,
+            "image_url": image,
+            "error": error,
+        }
+
     async def add_url(self, item_id: str, actor: Actor, *, url: Any, retailer: Any = None, css_selector: Any = None, check: bool = True) -> dict[str, Any]:
         item, _section, plan = await self._require_item(item_id, actor)
         try:
@@ -1344,6 +1401,7 @@ class HoardManager:
             "created_by": item.get("created_by"),
             "target_price": item.get("target_price"),
             "paid_price": item.get("paid_price"),
+            "quantity": _quantity(item),
         }
         if item["status"] in HOARD_SHOPPING_STATUSES:
             previous_low = state.get("atl")
@@ -1371,7 +1429,7 @@ class HoardManager:
                     {
                         **base,
                         "kind": "protection",
-                        "savings": round(paid - price, 2),
+                        "savings": round((paid - price) * _quantity(item), 2),
                         "days_since_purchase": days_since,
                         "days_left": int(item["protection_days"]) - days_since,
                     }

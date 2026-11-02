@@ -147,6 +147,30 @@ async def test_unassigned_private_reminders_stay_with_the_owner(hass: HomeAssist
     assert [m["title"] for m in phones["telegram"]] == ["Group chat"]
 
 
+async def test_maintenance_task_notifies_its_own_phone(hass: HomeAssistant, entry, clients, phones) -> None:
+    admin, member = clients
+    board = await admin.ok({"type": "taskdragon/get_board"})
+    plan = next(p for p in board["plans"] if p["archetype"] == "home_maintenance")
+    await admin.ok({"type": "taskdragon/maint_save_settings", "plan_id": plan["id"], "settings": {"notify_service": "notify.family_telegram"}})
+    hass.states.async_set("sensor.water_total", "5000", {"unit_of_measurement": "gal"})
+    obj = await admin.ok({"type": "taskdragon/maint_save_object", "object": {"plan_id": plan["id"], "name": "Water Filter"}})
+    base = {"object_id": obj["id"], "schedule_mode": "none", "triggers": [{"type": "counter", "entity_id": "sensor.water_total", "delta": 1000}]}
+    assert await member.error({"type": "taskdragon/maint_save_task", "task": {**base, "name": "x", "notify_target": "notify.family_telegram"}}) == "invalid"
+    await member.ok({"type": "taskdragon/maint_save_task", "task": {**base, "name": "Cartridge for Sam", "assigned_to": "person.sam", "notify_target": "assigned"}})
+    await admin.ok({"type": "taskdragon/maint_save_task", "task": {**base, "name": "Cartridge on the Pixel", "notify_target": "notify.mobile_app_pixel_8"}})
+    await admin.ok({"type": "taskdragon/maint_save_task", "task": {**base, "name": "Cartridge by default"}})
+    await hass.async_block_till_done()
+
+    hass.states.async_set("sensor.water_total", "6100", {"unit_of_measurement": "gal"})
+    await hass.async_block_till_done()
+    await entry.runtime_data.maintenance.tick()
+    await hass.async_block_till_done()
+    assert [m["message"] for m in phones["sam"]] == ["Water Filter: Cartridge for Sam was triggered (1,100 / 1,000 gal)."]
+    assert [m["message"].split(" was")[0] for m in phones["alex"]] == ["Water Filter: Cartridge on the Pixel"]
+    assert [m["message"].split(" was")[0] for m in phones["telegram"]] == ["Water Filter: Cartridge by default"], "no phone of its own: the plan's notify service"
+    assert phones["sam"][0]["data"]["url"].startswith("/taskdragon?maint_task=")
+
+
 async def test_wishlist_categories_over_websocket(hass: HomeAssistant, entry, clients) -> None:
     admin, member = clients
     board = await admin.ok({"type": "taskdragon/get_board"})

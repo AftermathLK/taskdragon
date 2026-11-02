@@ -170,6 +170,33 @@ async def test_sensor_triggers_and_transitions(planner, maint, clock) -> None:
     assert view["status"] == "ok" and view["countdown"] == "0 / 1,000 gal"
 
 
+async def test_phone_notification_target(planner, maint) -> None:
+    plan = await _plan(planner)
+    obj = await maint.save_object({"plan_id": plan["id"], "name": "Furnace"}, ALEX)
+    # Like task reminders: phones for everyone, other notify services for administrators.
+    planner.reminder_allowed = lambda target, actor: target in ("assigned", "notify.mobile_app_pixel") or actor.is_admin
+    task = await maint.save_task(
+        {"object_id": obj["id"], "name": "Replace Filter", "schedule_mode": "planned", "interval_value": 1, "interval_unit": "years", "next_due": "2026-11-01", "assigned_to": "person.sam", "notify_target": "notify.mobile_app_pixel"},
+        SAM,
+    )
+    assert task["notify_target"] == "notify.mobile_app_pixel"
+    [transition] = await maint.tick()
+    assert transition["status"] == "due_soon" and transition["notify_target"] == "notify.mobile_app_pixel" and transition["assigned_to"] == "person.sam"
+
+    with pytest.raises(PlannerError):
+        await maint.save_task({"id": task["id"], "notify_target": "notify.family"}, SAM)
+    with pytest.raises(PlannerError):
+        await maint.save_task({"id": task["id"], "notify_target": "light.kitchen"}, ALEX)
+    task = await maint.save_task({"id": task["id"], "notify_target": "notify.family"}, ALEX)
+    # A target that is no longer allowed doesn't block editing the rest of the task.
+    task = await maint.save_task({"id": task["id"], "name": "Replace Filter (16x25x4)", "notify_target": "notify.family"}, SAM)
+    assert task["notify_target"] == "notify.family"
+    task = await maint.save_task({"id": task["id"], "notify_target": "assigned"}, SAM)
+    assert task["notify_target"] == "assigned"
+    task = await maint.save_task({"id": task["id"], "notify_target": None}, SAM)
+    assert task["notify_target"] is None
+
+
 async def test_threshold_trigger_waits_then_latches(planner, maint, clock) -> None:
     plan = await _plan(planner)
     obj = await maint.save_object({"plan_id": plan["id"], "name": "Front Door Lock"}, ALEX)
@@ -386,7 +413,7 @@ async def test_migration_moves_old_maintenance_tasks(tmp_path) -> None:
     try:
         from taskdragon.database import MEVENTS, MOBJECTS, MTASKS
 
-        assert await db.schema_version() == 6
+        assert await db.schema_version() == 7
         [obj] = await db.rows(MOBJECTS)
         assert obj["name"] == "General"
         tasks = {t["name"]: t for t in await db.rows(MTASKS)}

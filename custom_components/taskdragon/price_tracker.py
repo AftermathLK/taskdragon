@@ -39,7 +39,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
-from urllib.parse import quote_plus, urlencode, urljoin, urlsplit
+from urllib.parse import quote_plus, unquote, urlencode, urljoin, urlsplit
 
 import aiohttp
 from aiohttp.abc import AbstractResolver
@@ -703,6 +703,51 @@ def _clean_text(value: Any, limit: int = 300) -> str | None:
         return None
     text = re.sub(r"\s+", " ", value).strip()
     return text[:limit] or None
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+_TITLE_SEP = r"\s*(?:\||–|—|:|\s-)\s+"
+
+
+def product_name(title: Any, url: str) -> str | None:
+    """A page title without the store's name around it ("Amazon.com: X" and "X | Best Buy" become "X")."""
+    text = _clean_text(title, 300)
+    if not text:
+        return None
+    base = _registrable((urlsplit(url).hostname or "").lower())
+    stores = {_squash(retailer_name(url)), _squash(base), _squash(base.split(".", 1)[0])} - {""}
+
+    def is_store(part: str) -> bool:
+        squashed = _squash(part)
+        return squashed in stores or squashed.removeprefix("the") in stores
+
+    for _ in range(2):
+        seps = list(re.finditer(_TITLE_SEP, text))
+        if seps and is_store(text[seps[-1].end():]):
+            text = text[: seps[-1].start()].strip()
+        elif seps and is_store(text[: seps[0].start()]):
+            text = text[seps[0].end():].strip()
+        else:
+            break
+    # A bare store name ("Amazon.com" on a robot check) says nothing about the product.
+    return None if is_store(text) else text[:200] or None
+
+
+def name_from_url(url: str) -> str | None:
+    """A rough product name from a link's slug ("/Inovelli-Fan-Switch/dp/B0…" → "Inovelli Fan Switch"), for stores that block the lookup."""
+    best: list[str] = []
+    for segment in unquote(urlsplit(url).path).split("/"):
+        segment = re.sub(r"\.(?:html?|php|aspx?|p)$", "", segment, flags=re.IGNORECASE)
+        words = [word for word in re.split(r"[-_+\s]+", segment) if word]
+        if len(words) >= 2 and sum(c.isalpha() for c in segment) >= 6 and len(words) > len(best):
+            best = words
+    text = _clean_text(" ".join(best), 200)
+    if text and text == text.lower():
+        text = " ".join(word[:1].upper() + word[1:] for word in text.split())
+    return text
 
 
 def extract_offer(body: bytes, url: str, charset: str | None = None, custom_selector: str | None = None) -> Extraction:

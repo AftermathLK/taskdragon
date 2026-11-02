@@ -518,6 +518,8 @@ class BackupManager:
 
         for row in rows("tasks"):
             add("sensor", row.get("sensor_entity_id"), "tasks", row.get("uid"), "sensor_entity_id")
+            if str(row.get("remind_target") or "").startswith("notify."):
+                add("notify_service", row.get("remind_target"), "tasks", row.get("uid"), "remind_target")
         for row in rows("snooze_rules"):
             config = _json_cell(row.get("config"), {})
             if isinstance(config, Mapping):
@@ -528,6 +530,8 @@ class BackupManager:
                 if isinstance(trigger, Mapping):
                     add("sensor", trigger.get("entity_id"), "maint_tasks", row.get("id"), f"triggers[{trigger.get('id')}].entity_id")
             add("nfc_tag", row.get("nfc_tag_id"), "maint_tasks", row.get("id"), "nfc_tag_id")
+            if str(row.get("notify_target") or "").startswith("notify."):
+                add("notify_service", row.get("notify_target"), "maint_tasks", row.get("id"), "notify_target")
             action = _json_cell(row.get("on_complete_action"), None)
             if isinstance(action, Mapping):
                 add("service", action.get("service"), "maint_tasks", row.get("id"), "on_complete_action.service")

@@ -4,8 +4,9 @@
   (through the coordinator's single state listener).
 * Completes (or binds) tasks when an NFC tag is scanned (``tag_scanned``).
 * Sends notifications when a task becomes Due Soon / Overdue / Triggered or a
-  warranty is about to expire, through the notify service configured on the
-  maintenance plan. Objects with a ``zone.*`` (an off-site garage, a cabin)
+  warranty is about to expire, through the task's own phone (or its assignee's)
+  when it has one, else the notify service configured on the maintenance
+  plan. Objects with a ``zone.*`` (an off-site garage, a cabin)
   hold their notifications until a household member is inside that zone.
 * Runs the admin-configured on-complete device action (e.g. ``button.press``
   on an appliance's filter-reset entity) as the user who completed the task.
@@ -120,17 +121,27 @@ class MaintenanceRuntime:
                 "object_name",
             ),
         )
-        service = (plan.get("settings") or {}).get("notify_service")
-        if not service:
+        services = self._services(transition, plan)
+        if not services:
             return
         zone = transition.get("zone_entity_id")
         if zone and not self._someone_in_zone(zone):
-            self._pending.append({**transition, "service": service})
+            self._pending.extend({**transition, "service": service} for service in services)
             self._pending = self._pending[-200:]
             await self.coordinator.db.set_meta(PENDING_META, self._pending)
             await self.coordinator.async_refresh_listeners()
             return
-        await self._send(service, transition)
+        for service in services:
+            await self._send(service, transition)
+
+    def _services(self, transition: Mapping[str, Any], plan: Mapping[str, Any]) -> list[str]:
+        """A task's own notify target (a phone, or whoever it's assigned to) wins over the plan's notify service."""
+        target = transition.get("notify_target")
+        if target:
+            assigned = [transition["assigned_to"]] if transition.get("assigned_to") else []
+            return self.coordinator.target_services(target, assigned, plan)
+        service = (plan.get("settings") or {}).get("notify_service")
+        return [service] if service else []
 
     async def _send(self, service: str, transition: dict[str, Any]) -> None:
         domain, _, name = service.partition(".")

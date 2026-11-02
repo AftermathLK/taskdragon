@@ -243,7 +243,7 @@ plan: Groceries        # plan name or id
 | `plans` | all | Plan names or ids to offer in the category dropdown. |
 | `person` | your person | Force whose My Day is shown. |
 | `title` | `TaskDragon` | Card title. |
-| `show_brain_dump` | `true` | Show the Brain Dump bar and microphone. |
+| `show_brain_dump` | `true` | Show the Brain Dump bar and microphone (never on the maintenance and wishlist categories). |
 
 ## Documentation
 

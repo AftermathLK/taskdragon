@@ -547,6 +547,14 @@ CREATE INDEX IF NOT EXISTS idx_hoard_sections_parent ON hoard_sections(parent_id
 """
 
 
+# 1.5.1: a phone (or "assigned") per maintenance task for its due / overdue / triggered notifications,
+# and how many of a wishlist item you want.
+SCHEMA_V7 = """
+ALTER TABLE maint_tasks ADD COLUMN notify_target TEXT;
+ALTER TABLE hoard_items ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1;
+"""
+
+
 async def _migrate_v3_data(conn: aiosqlite.Connection) -> None:
     """Move 1.1 "home maintenance" list items into the asset model.
 
@@ -667,6 +675,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     (SCHEMA_V4, None),
     (SCHEMA_V5, None),
     (SCHEMA_V6, None),
+    (SCHEMA_V7, None),
 )
 # The first schema that portable backups (backup_manager.py) were written with.
 PORTABLE_MIN_SCHEMA = 4
@@ -827,7 +836,7 @@ MTASKS = _Table(
         "warning_days", "warning_percent", "schedule_time", "active_months", "triggers", "trigger_logic",
         "trigger_state", "assigned_to", "rotation", "nfc_tag_id", "require_nfc", "on_complete_action",
         "manual_doc_id", "manual_page", "last_status", "learning", "event_seq", "archived",
-        "created_at", "updated_at",
+        "created_at", "updated_at", "notify_target",
     ),
     json_fields=("active_months", "triggers", "trigger_state", "rotation", "on_complete_action", "learning"),
     bool_fields=("require_nfc", "archived"),
@@ -901,7 +910,7 @@ HITEMS = _Table(
         "brand", "model", "image_url", "recipient_name", "gift_for_person_id", "stealth_mode", "hiding_spot",
         "watch_keyword_deals", "deal_query", "deal_max_price", "deals_checked_at", "paid_price", "purchase_date",
         "purchase_store", "protection_days", "impulse_cooldown", "cooldown_until", "alert_state", "position",
-        "created_by", "created_by_name", "created_at", "updated_at",
+        "created_by", "created_by_name", "created_at", "updated_at", "quantity",
     ),
     json_fields=("alert_state",),
     bool_fields=("stealth_mode", "watch_keyword_deals", "impulse_cooldown"),

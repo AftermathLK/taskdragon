@@ -20,11 +20,13 @@ from taskdragon.price_tracker import (
     filter_deals,
     first_dollar_price,
     matches_query,
+    name_from_url,
     normalize_availability,
     parse_price,
     parse_reddit_deals,
     parse_rss_deals,
     parse_upcitemdb,
+    product_name,
     query_tokens,
     reddit_url,
     retailer_name,
@@ -295,6 +297,30 @@ def test_retailer_names() -> None:
     assert retailer_name("https://www.bhphotovideo.com/c/x") == "B&H"
     assert retailer_name("https://www.wayfair.com/x") == "Wayfair"
     assert retailer_name("https://shop.tinybrand.co.uk/x") == "Tinybrand"
+
+
+@pytest.mark.parametrize(
+    ("title", "url", "expected"),
+    [
+        ("Amazon.com: Inovelli Blue Series Fan Switch", "https://www.amazon.com/x/dp/B0C", "Inovelli Blue Series Fan Switch"),
+        ("Inovelli Blue Series Fan Switch - Best Buy", "https://www.bestbuy.com/site/x/6532.p", "Inovelli Blue Series Fan Switch"),
+        ("Inovelli Wi-Fi Switch - White - Walmart.com", "https://www.walmart.com/ip/x/1", "Inovelli Wi-Fi Switch - White"),
+        ("Inovelli 2-1 Switch - The Home Depot", "https://www.homedepot.com/p/x/1", "Inovelli 2-1 Switch"),
+        ("Fan + Light Switch | Inovelli", "https://inovelli.com/products/fan-light-switch", "Fan + Light Switch"),
+        ("Brand: Model X : Target", "https://www.target.com/p/x", "Brand: Model X"),
+        ("Amazon.com", "https://www.amazon.com/dp/B0C", None),  # a robot check, not the product
+        ("   ", "https://www.amazon.com/dp/B0C", None),
+    ],
+)
+def test_product_name_drops_the_store(title: str, url: str, expected: str | None) -> None:
+    assert product_name(title, url) == expected
+
+
+def test_name_from_url_slug() -> None:
+    assert name_from_url("https://www.amazon.com/Inovelli-Switch-Ceiling-Fan-VZM35-SN/dp/B0C1234") == "Inovelli Switch Ceiling Fan VZM35 SN"
+    assert name_from_url("https://www.bestbuy.com/site/inovelli-blue-series-smart-dimmer-white/6532871.p?skuId=6532871") == "Inovelli Blue Series Smart Dimmer White"
+    assert name_from_url("https://www.walmart.com/ip/Inovelli%20Fan%20Switch/123") == "Inovelli Fan Switch"
+    assert name_from_url("https://www.amazon.com/dp/B0C1234") is None
 
 
 # ---------------------------------------------------------------------------

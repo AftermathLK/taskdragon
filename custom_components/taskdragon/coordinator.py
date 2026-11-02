@@ -30,7 +30,7 @@ import asyncio
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -420,11 +420,14 @@ class TaskDragonCoordinator:
     def reminder_target_allowed(self, target: str, actor: Actor) -> bool:
         return target == REMIND_ASSIGNED or any(t["id"] == target for t in self.notify_targets(actor))
 
-    def _reminder_services(self, task: Mapping[str, Any], plan: Mapping[str, Any]) -> list[str]:
-        target = task.get("remind_target")
+    def target_services(self, target: str | None, assigned: Iterable[str], plan: Mapping[str, Any]) -> list[str]:
+        """The notify services a reminder target stands for (task reminders and maintenance notifications).
+
+        ``assigned`` is the phones of those people, or of the whole household when nobody is assigned.
+        """
         if target != REMIND_ASSIGNED:
             return [target] if target else []
-        people = set(task.get("assigned_to") or []) or set(self.household())
+        people = set(assigned) or set(self.household())
         if plan.get("is_private"):
             # A private plan's reminders only reach the people it is shared with.
             allowed = {plan.get("owner_user_id"), *(plan.get("shared_with") or [])} - {None}
@@ -438,7 +441,7 @@ class TaskDragonCoordinator:
             plan = await self.db.get_plan(task["plan_id"])
             if plan is None:
                 continue
-            services = self._reminder_services(task, plan)
+            services = self.target_services(task.get("remind_target"), task.get("assigned_to") or [], plan)
             if not services:
                 _LOGGER.debug("No phone to send the reminder for task %s to", task["uid"])
                 continue

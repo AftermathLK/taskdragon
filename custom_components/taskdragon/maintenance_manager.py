@@ -23,7 +23,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import maintenance as m
+from . import maintenance as m, reminders
 from .const import (
     ARCHETYPE_MAINTENANCE,
     COST_MODE_CONSUMPTION,
@@ -647,6 +647,16 @@ class MaintenanceManager:
             fields["nfc_tag_id"] = _text(data["nfc_tag_id"], 128)
         if "require_nfc" in data:
             fields["require_nfc"] = bool(data["require_nfc"])
+        if "notify_target" in data:
+            try:
+                target = reminders.clean_target(data["notify_target"])
+            except ValueError as err:
+                raise PlannerError("invalid", str(err)) from err
+            # Like task reminders: only a changed target is vetted, so a task whose phone is gone can still be edited.
+            allowed = self.planner.reminder_allowed
+            if target and target != (existing or {}).get("notify_target") and allowed is not None and not allowed(target, actor):
+                raise PlannerError("invalid", "Pick a phone from the list (other notify services need an administrator)")
+            fields["notify_target"] = target
         if "on_complete_action" in data:
             action = self._clean_action(data["on_complete_action"])
             previous = (existing or {}).get("on_complete_action")
@@ -1374,6 +1384,7 @@ class MaintenanceManager:
                             "status": status.status,
                             "countdown": status.countdown,
                             "assigned_to": task["assigned_to"],
+                            "notify_target": task.get("notify_target"),
                             "zone_entity_id": obj.get("zone_entity_id"),
                             "private": bool(plan.get("is_private")),
                         }
@@ -1725,7 +1736,7 @@ class MaintenanceManager:
                 "id", "plan_id", "object_id", "number", "name", "category", "priority", "notes", "spec_note", "schedule_mode",
                 "interval_value", "interval_unit", "anchor_date", "next_due", "last_done", "warning_days", "warning_percent",
                 "schedule_time", "active_months", "trigger_logic", "assigned_to", "rotation", "nfc_tag_id", "require_nfc",
-                "manual_doc_id", "manual_page", "archived", "event_seq",
+                "notify_target", "manual_doc_id", "manual_page", "archived", "event_seq",
             )},
             "on_complete_action": {k: v for k, v in task["on_complete_action"].items() if k != ACTION_CONFIGURED_BY} if task.get("on_complete_action") else None,
             "action_paused": bool(task.get("on_complete_action")) and not (task["on_complete_action"] or {}).get(ACTION_CONFIGURED_BY),

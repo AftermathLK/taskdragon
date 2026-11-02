@@ -405,6 +405,56 @@ async def test_budget_bar_counts(hoard) -> None:
     assert summary["budget"] == 1000 and summary["summary"] == {"total": 5, "spent": 445.0, "bought": 3, "watching": 1, "ideas": 1, "wrapped": 2, "gifted": 1, "hidden": 0}
 
 
+async def test_quantity_counts_every_unit(hoard, clock) -> None:
+    plan = hoard.test_plan
+    item = await hoard.save_item({"plan_id": plan["id"], "title": "Inovelli fan switch", "quantity": 4}, ALEX)
+    assert item["quantity"] == 4
+    assert (await hoard.save_item({"plan_id": plan["id"], "title": "One lamp"}, ALEX))["quantity"] == 1
+    with pytest.raises(PlannerError):
+        await hoard.save_item({"id": item["id"], "quantity": "lots"}, ALEX)
+    assert (await hoard.save_item({"id": item["id"], "quantity": 0}, ALEX))["quantity"] == 1
+    assert (await hoard.save_item({"id": item["id"], "quantity": 5000}, ALEX))["quantity"] == 999
+    await hoard.save_item({"id": item["id"], "quantity": 4}, ALEX)
+
+    # Prices are for one; what was spent, and what a price drop gives back, are for all of them.
+    url = "https://www.inovelli.com/fan-switch"
+    await hoard.add_url(item["id"], ALEX, url=url, check=False)
+    await hoard.mark_purchased(item["id"], ALEX, paid_price=65, protection_days=30)
+    assert section(await hoard.board(plan["id"], ALEX), "Want to Buy")["summary"]["spent"] == 260.0
+    clock.now += timedelta(days=2)
+    hoard.fetcher.pages = {url: product_page(55)}
+    [url_id] = [u["id"] for u in (await hoard.item_view(item["id"], ALEX))["urls"]]
+    await hoard.check_urls([url_id])
+    alert = hoard.test_alerts[-1]
+    assert alert["kind"] == "protection" and alert["savings"] == 40.0 and alert["quantity"] == 4
+    assert "($40.00 less than you paid 2 days ago for all 4)" in alert_message(alert)
+    assert (await hoard.item_view(item["id"], ALEX))["protection"]["claim"]["savings"] == 40.0
+
+
+async def test_preview_url_names_the_product(hoard) -> None:
+    plan = hoard.test_plan
+    fetcher = hoard.fetcher
+    page = "https://www.bestbuy.com/site/lg-27gp950/6532.p"
+    fetcher.pages = {page: product_page(449.99, name="LG 27GP950 27\" 4K Monitor")}
+    found = await hoard.preview_url(plan["id"], page, ALEX)
+    assert found == {"url": page, "retailer": "Best Buy", "title": 'LG 27GP950 27" 4K Monitor', "from_page": True, "price": 449.99, "image_url": "https://img.example/lg.jpg", "error": None}
+
+    # A store that refuses robots still gives a name from the link.
+    blocked = "https://www.amazon.com/Inovelli-Fan-Switch-VZM35/dp/B0C1234"
+    fetcher.pages[blocked] = FetchError("www.amazon.com answered 503", status=503)
+    found = await hoard.preview_url(plan["id"], blocked, ALEX)
+    assert found["title"] == "Inovelli Fan Switch VZM35" and not found["from_page"] and "refused" in found["error"]
+
+    bare = "https://www.amazon.com/dp/B0C1234"
+    fetcher.pages[bare] = "<html><head><title>Amazon.com</title></head></html>"
+    assert (await hoard.preview_url(plan["id"], bare, ALEX))["title"] is None
+
+    with pytest.raises(PlannerError):
+        await hoard.preview_url(plan["id"], "http://192.168.1.5/admin", ALEX)
+    with pytest.raises(PlannerError):
+        await hoard.preview_url((await plan_by_name(hoard.planner, "Groceries"))["id"], page, ALEX)
+
+
 async def test_impulse_cooldown_and_settings(hoard) -> None:
     plan = hoard.test_plan
     settings = await hoard.save_settings({"impulse_days": 99, "check_hours": 0, "impulse_threshold": 150, "tracking": False, "bogus": 1})

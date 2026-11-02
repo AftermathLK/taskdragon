@@ -66,6 +66,7 @@ ITEM_SCHEMA = vol.Schema(
         vol.Optional("purchase_store"): OPT_TEXT,
         vol.Optional("protection_days"): DAYS,
         vol.Optional("impulse_cooldown"): bool,
+        vol.Optional("quantity"): vol.All(vol.Coerce(int), vol.Range(min=1, max=999)),
     }
 )
 OFFER_SCHEMA = vol.Schema({vol.Required("url"): URL, vol.Optional("retailer_name"): OPT_TEXT}, extra=vol.REMOVE_EXTRA)
@@ -158,6 +159,11 @@ async def ws_history(hass, connection, msg, coordinator, actor):
 )
 async def ws_add_url(hass, connection, msg, coordinator, actor):
     return await _hoard(coordinator).add_url(msg["item_id"], actor, url=msg["url"], retailer=msg.get("retailer_name"), css_selector=msg.get("css_selector"))
+
+
+@_command({vol.Required("type"): "taskdragon/hoard_preview_url", vol.Required("plan_id"): ID, vol.Required("url"): URL}, guard=lambda m: {"plans": [m["plan_id"]]})
+async def ws_preview_url(hass, connection, msg, coordinator, actor):
+    return await _hoard(coordinator).preview_url(msg["plan_id"], msg["url"], actor)
 
 
 @_command(
@@ -274,6 +280,7 @@ COMMANDS = (
     ws_record_price,
     ws_history,
     ws_add_url,
+    ws_preview_url,
     ws_update_url,
     ws_delete_url,
     ws_check_now,

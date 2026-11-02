@@ -14,7 +14,7 @@
  * inject markup or script into the dashboard.
  */
 
-const TD_VERSION = "1.5.0";
+const TD_VERSION = "1.5.1";
 
 /* The TaskDragon emblem (an ouroboros dragon) as a Home Assistant icon set, so
  * `taskdragon:dragon` works in the sidebar, in <ha-icon> and in this card. */
@@ -380,6 +380,8 @@ const MAINT_TRIGGERS = [
   ["problem", "Problem / moisture sensor"],
   ["salt_level", "Water softener salt level"],
 ];
+// The NFC tag picker's "Another tag ID…" choice.
+const NFC_OTHER = "__other";
 const MAINT_OBJECT_TYPES = [["generic", "Appliance / system"], ["water_softener", "Water softener"], ["vehicle", "Vehicle"], ["battery_fleet", "Battery fleet"]];
 const DOC_CATEGORIES_UI = ["manual", "invoice", "warranty", "photo", "other"];
 const DOC_ICONS = { manual: "mdi:book-open-variant", invoice: "mdi:receipt-text-outline", warranty: "mdi:shield-check-outline", photo: "mdi:image-outline", other: "mdi:file-outline" };
@@ -909,9 +911,11 @@ const HOARD_SECTION_ICONS = [
 ];
 const HOARD_PROTECTION = [[14, "14 days"], [30, "30 days"], [0, "No price protection"]];
 const HOARD_REVEAL_MS = 120000; // a kiosk re-hides secret gifts after two minutes
+const PRODUCT_LINK = /^https?:\/\/\S+$/i;
 
 const HOARD_STYLES = `
 .hoard { display: flex; flex-direction: column; gap: 10px; }
+.hname-row { display: grid; grid-template-columns: minmax(0, 1fr) 88px; gap: 10px; align-items: end; }
 .htools { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 .htools .hscan { background: var(--td-accent); color: var(--text-primary-color, #fff); border: none; border-radius: 22px; padding: 8px 14px; min-height: 44px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; flex: 0 0 auto; }
 .htools .hadd { flex: 1 1 auto; display: flex; gap: 4px; min-width: 0; align-items: center; }
@@ -1739,6 +1743,7 @@ class TaskDragonCard extends HTMLElement {
     const tab = this._currentTab();
     const title = this._config.title ?? (this._config.plan ? this._visiblePlans()[0]?.name || "TaskDragon" : "TaskDragon");
     const hoardTab = this._idx.plans.get(tab)?.archetype === "wishlist_hoard";
+    const maintTab = this._idx.plans.get(tab)?.archetype === "home_maintenance";
     const searching = !!(this._ui.searchOpen || this._ui.search);
     const people = this._board.people || [];
     const peopleHtml = people.map((p) => {
@@ -1763,7 +1768,7 @@ class TaskDragonCard extends HTMLElement {
         </div>`,
     );
     this._placeMenus(root.querySelector(".td-header"));
-    root.querySelector(".td-brain").hidden = !this._config.show_brain_dump || hoardTab;
+    root.querySelector(".td-brain").hidden = !this._config.show_brain_dump || hoardTab || maintTab;
     root.querySelector(".td-filters").hidden = !searching;
   }
 
@@ -5006,6 +5011,12 @@ class TaskDragonCard extends HTMLElement {
     return currency.length === 1 ? `${currency}${text}` : `${text} ${currency}`;
   }
 
+  /** What was paid: "$65.00", or "4 × $65.00 ($260.00)" for several. */
+  _hPaid(item, hb) {
+    const each = this._hMoney(item.paid_price, hb);
+    return item.quantity > 1 ? `${item.quantity} × ${each} (${this._hMoney(item.paid_price * item.quantity, hb)})` : each;
+  }
+
   _hAgo(iso) {
     if (!iso) return "never";
     const seconds = (Date.now() - new Date(iso).getTime()) / 1000;
@@ -5128,7 +5139,7 @@ class TaskDragonCard extends HTMLElement {
     const kiosk = this._hKiosk();
     const section = this._hSection(hb, ui.section);
     return html`<div class="htools">
-      <div class="hadd"><input data-hoard-input="${plan.id}" data-focus="hoard-add-${plan.id}" maxlength="200" placeholder="${section ? `Add to ${section.name}…` : "Add an idea… e.g. 4k monitor"}" enterkeyhint="done" aria-label="Add an idea">
+      <div class="hadd"><input data-hoard-input="${plan.id}" data-focus="hoard-add-${plan.id}" maxlength="2048" placeholder="${section ? `Add to ${section.name}… or paste a link` : "Add an idea, or paste a product link"}" enterkeyhint="done" aria-label="Add an idea or paste a product link">
         <button class="icon-btn" data-action="h-add" data-plan="${plan.id}" title="Add with details" aria-label="Add with details"><ha-icon icon="mdi:plus"></ha-icon></button></div>
       <button class="hscan" data-action="h-scan" data-plan="${plan.id}" title="In-store scan & price check" aria-label="In-store scan and price check"><ha-icon icon="mdi:barcode-scan"></ha-icon><span>Price check</span></button>
     </div>
@@ -5287,6 +5298,7 @@ class TaskDragonCard extends HTMLElement {
     const status = this._hStatus(item.status);
     return html`${item.tier === "concept" && !HOARD_OWNED.has(item.status) ? html`<span class="badge"><ha-icon icon="mdi:tag-outline"></ha-icon>Concept tag</span>` : ""}
       <span class="badge ${item.status === "watching" ? "today" : HOARD_OWNED.has(item.status) ? "ok" : ""}"><ha-icon icon="${status[2]}"></ha-icon>${status[1]}</span>
+      ${item.quantity > 1 ? html`<span class="badge" title="Quantity">×${item.quantity}</span>` : ""}
       ${item.priority && item.priority !== "none" ? html`<span class="badge ${item.priority === "urgent" ? "urgent" : item.priority === "high" ? "high" : ""}">${item.priority}</span>` : ""}
       ${[item.brand, item.model].filter(Boolean).length ? html`<span class="badge plan">${[item.brand, item.model].filter(Boolean).join(" · ")}</span>` : ""}
       ${who ? html`<span class="badge"><ha-icon icon="mdi:gift-outline"></ha-icon>For ${who}</span>` : ""}
@@ -5322,7 +5334,7 @@ class TaskDragonCard extends HTMLElement {
           </div>`
         : HOARD_OWNED.has(item.status)
           ? html`${item.spec_notes ? html`<div class="hnotes">${item.spec_notes}</div>` : ""}
-            ${item.paid_price !== null || item.purchase_store ? html`<div class="hfacts"><span>Paid${item.paid_price !== null ? ` ${this._hMoney(item.paid_price, hb)}` : ""}${item.purchase_store ? ` at ${item.purchase_store}` : ""}${item.purchase_date ? ` · ${item.purchase_date}` : ""}</span></div>` : ""}`
+            ${item.paid_price !== null || item.purchase_store ? html`<div class="hfacts"><span>Paid${item.paid_price !== null ? ` ${this._hPaid(item, hb)}` : ""}${item.purchase_store ? ` at ${item.purchase_store}` : ""}${item.purchase_date ? ` · ${item.purchase_date}` : ""}</span></div>` : ""}`
           : html`${item.spec_notes ? html`<div class="hnotes">${item.spec_notes}</div>` : ""}
             ${item.target_price !== null ? html`<div class="hfacts"><span>Target: &lt; ${this._hMoney(item.target_price, hb)}</span></div>` : ""}
             <div><button class="btn small flat" data-action="h-open" data-id="${item.id}" data-focus-link="1"><ha-icon icon="mdi:link-variant"></ha-icon>Link store URL or scan barcode</button></div>`}
@@ -5331,7 +5343,7 @@ class TaskDragonCard extends HTMLElement {
             ${item.deals.slice(0, 5).map((d) => this._hDealHtml(hb, d))}</details>`
         : ""}
       ${p?.claim ? html`<div class="hnote-box claim"><ha-icon icon="mdi:cash-check"></ha-icon><span class="grow">Now ${this._hMoney(p.claim.price, hb)} at ${p.claim.retailer} — claim ${this._hMoney(p.claim.savings, hb)} back (${p.days_left} days left)</span></div>` : ""}
-      ${p && p.active && !p.claim ? html`<div class="hnote-box guard"><ha-icon icon="mdi:shield-check-outline"></ha-icon><span class="grow">Refund guard · ${p.days_left} ${p.days_left === 1 ? "day" : "days"} left${item.paid_price !== null ? ` · paid ${this._hMoney(item.paid_price, hb)}` : ""}${item.purchase_store ? ` @ ${item.purchase_store}` : ""}</span></div>` : ""}
+      ${p && p.active && !p.claim ? html`<div class="hnote-box guard"><ha-icon icon="mdi:shield-check-outline"></ha-icon><span class="grow">Refund guard · ${p.days_left} ${p.days_left === 1 ? "day" : "days"} left${item.paid_price !== null ? ` · paid ${this._hPaid(item, hb)}` : ""}${item.purchase_store ? ` @ ${item.purchase_store}` : ""}</span></div>` : ""}
       ${item.cooldown?.active ? html`<div class="hnote-box cool"><ha-icon icon="mdi:timer-sand-full"></ha-icon><span class="grow">${item.cooldown.days_left}-day impulse cooldown — let the tracker hunt for a sale</span></div>` : ""}
       ${item.hiding_spot && ["stashed", "wrapped"].includes(item.status) ? html`<div class="hnote-box"><ha-icon icon="mdi:archive-lock-outline"></ha-icon><span class="grow">Hidden: ${item.hiding_spot}</span></div>` : ""}
       ${statuses.length > 3 ? html`<div class="hpipe" aria-label="${this._hStatus(item.status)[1]}">${statuses.map((_s, index) => html`<span class="step ${index <= reached ? "done" : ""}"></span>`)}</div>` : ""}
@@ -5455,7 +5467,7 @@ class TaskDragonCard extends HTMLElement {
       </div></div>
       ${p ? html`<div class="hblock"><h3><ha-icon icon="mdi:shield-check-outline"></ha-icon>Price protection</h3>
           ${p.claim ? html`<div class="hnote-box claim"><ha-icon icon="mdi:cash-check"></ha-icon><span class="grow">💰 ${this._hMoney(p.claim.price, hb)} at ${p.claim.retailer} — ${this._hMoney(p.claim.savings, hb)} less than you paid ${p.days_since_purchase === 0 ? "today" : `${p.days_since_purchase} days ago`}. Claim your price adjustment!</span><a class="btn small" href="${p.claim.url}">Open</a></div>` : ""}
-          <div class="hfacts"><span>Paid ${item.paid_price !== null ? this._hMoney(item.paid_price, hb) : "—"}${item.purchase_store ? ` at ${item.purchase_store}` : ""} on ${item.purchase_date}</span>
+          <div class="hfacts"><span>Paid ${item.paid_price !== null ? this._hPaid(item, hb) : "—"}${item.purchase_store ? ` at ${item.purchase_store}` : ""} on ${item.purchase_date}</span>
             <span class="${p.active ? "good" : ""}">${p.active ? `${p.days_left} of ${p.days} days left (until ${p.ends})` : `Window ended ${p.ends}`}</span></div></div>`
         : ""}
       <div class="hblock"><h3><ha-icon icon="mdi:storefront-outline"></ha-icon>Stores<span class="grow"></span>
@@ -5518,7 +5530,7 @@ class TaskDragonCard extends HTMLElement {
     const hb = this._hData(planId);
     const ui = this._hUi();
     const section = ui.section !== "all" && ui.section !== "unsorted" ? ui.section : (hb?.sections.find((s) => s.kind === "want") || hb?.sections[0])?.id || "";
-    return { id: null, plan_id: planId, title: "", section_id: section, priority: "none", status: "idea", target_price: null, spec_notes: "", gift_for_person_id: null, recipient_name: "", stealth_mode: false, hiding_spot: "", watch_keyword_deals: false, deal_query: "", deal_max_price: null, impulse_cooldown: false, barcode: "", brand: "", model: "", image_url: "", ...extra };
+    return { id: null, plan_id: planId, title: "", quantity: 1, section_id: section, priority: "none", status: "idea", target_price: null, spec_notes: "", gift_for_person_id: null, recipient_name: "", stealth_mode: false, hiding_spot: "", watch_keyword_deals: false, deal_query: "", deal_max_price: null, impulse_cooldown: false, barcode: "", brand: "", model: "", image_url: "", ...extra };
   }
 
   _hEditHtml(d) {
@@ -5533,17 +5545,23 @@ class TaskDragonCard extends HTMLElement {
     const num = (v) => (v === null || v === undefined ? "" : v);
     return html`<h2><span class="grow">${it.id ? "Edit item" : "Add to the wishlist"}</span>${this._closeButton()}</h2>
       <div class="form hform">
-        <label class="full">Name<input name="title" value="${it.title}" maxlength="200" placeholder="4k monitor, cordless router, toddler rain boots…" autofocus></label>
+        <div class="full hname-row">
+          <label>Name<input name="title" value="${it.title}" maxlength="${it.id ? 200 : 2048}" placeholder="${it.id ? "4k monitor, cordless router, toddler rain boots…" : "4k monitor… or paste a product link"}" autofocus data-hname></label>
+          <label>Quantity<input name="quantity" type="number" min="1" max="999" step="1" inputmode="numeric" value="${it.quantity || 1}"></label>
+        </div>
         <label>Section<select name="section_id"><option value="">Unsorted</option>${this._hTop(hb).map(
           (s) => html`<option value="${s.id}" ${s.id === it.section_id ? html`selected` : ""}>${s.name}</option>${this._hChildren(hb, s.id).map(
             (c) => html`<option value="${c.id}" ${c.id === it.section_id ? html`selected` : ""}>${s.name} › ${c.name}</option>`,
           )}`,
         )}</select></label>
         <label>Status<select name="status">${statuses.map(([k, l]) => html`<option value="${k}" ${k === it.status ? html`selected` : ""}>${l}</option>`)}</select></label>
-        <label>Target price<input name="target_price" type="number" min="0" step="0.01" inputmode="decimal" value="${num(it.target_price)}" placeholder="e.g. 300"></label>
+        <label><span>Target price<span data-each ${(it.quantity || 1) > 1 ? "" : html`hidden`}> (each)</span></span><input name="target_price" type="number" min="0" step="0.01" inputmode="decimal" value="${num(it.target_price)}" placeholder="e.g. 300"></label>
         <label>Priority<select name="priority">${PRIORITIES.map((p) => html`<option value="${p}" ${p === it.priority ? html`selected` : ""}>${p}</option>`)}</select></label>
         <label class="full">Spec notes<textarea name="spec_notes" maxlength="2000" placeholder="27-inch+, IPS or OLED, USB-C PD…">${it.spec_notes || ""}</textarea></label>
-        ${it.id ? "" : html`<label class="full">Store link (optional)<input name="first_url" type="url" inputmode="url" maxlength="2048" placeholder="Paste a product page to track its price now"></label>`}
+        ${it.id
+          ? ""
+          : html`<label class="full">Store link (optional)<input name="first_url" type="url" inputmode="url" maxlength="2048" value="${it.first_url || ""}" placeholder="Paste a product page: fills in the name and tracks its price" data-hlink></label>
+              ${d.looking ? html`<span class="lastdone full">Looking up the product…</span>` : d.lookupNote ? html`<span class="lastdone full">${d.lookupNote}</span>` : ""}`}
       </div>
       <div class="hblock"><h3><ha-icon icon="mdi:gift-outline"></ha-icon>Gift & privacy</h3>
         <div class="form">
@@ -5571,7 +5589,7 @@ class TaskDragonCard extends HTMLElement {
         </div></details>
       <div class="dialog-actions"><span class="grow"></span>
         <button class="btn flat" data-action="dialog-close">Cancel</button>
-        <button class="btn" data-action="h-save" ${d.busy ? html`disabled` : ""}>${it.id ? "Save" : "Add"}</button></div>`;
+        <button class="btn" data-action="h-save" ${d.busy || d.looking ? html`disabled` : ""}>${it.id ? "Save" : "Add"}</button></div>`;
   }
 
   _hFormValues(root = this.shadowRoot.querySelector(".dialog")) {
@@ -5588,10 +5606,16 @@ class TaskDragonCard extends HTMLElement {
     if (d?.kind !== "hoard-edit" || d.busy) return;
     const v = this._hFormValues();
     const title = (v.title || "").trim();
+    const link = (v.first_url || "").trim();
+    // A link in the name box, or only a link: look the product up first so the name can be checked.
+    if (!d.item.id && PRODUCT_LINK.test(title)) return this._hLookupLink(title);
+    if (!d.item.id && !title && PRODUCT_LINK.test(link) && link !== d.lookedUp) return this._hLookupLink(link);
     if (!title) return this._showToast("Give it a name, like 4k monitor");
+    if (title.length > 200) return this._showToast("Names can be up to 200 characters");
     const numOrNull = (x) => (x === "" || x === undefined ? null : Number(x));
     const item = {
       title,
+      quantity: Math.min(999, Math.max(1, Math.round(Number(v.quantity) || 1))),
       section_id: v.section_id || null,
       status: v.status,
       priority: v.priority,
@@ -5630,11 +5654,55 @@ class TaskDragonCard extends HTMLElement {
     }
   }
 
+  /** Copy the add / edit form into the dialog's draft, so a re-render keeps what was typed. */
+  _hSyncEdit() {
+    const d = this._dialog;
+    const v = this._hFormValues();
+    const number = (x) => (x === "" || x === undefined ? null : Number(x));
+    d.item = { ...d.item, ...v, target_price: number(v.target_price), deal_max_price: number(v.deal_max_price), quantity: Number(v.quantity) || 1 };
+  }
+
+  /** A product link pasted while adding an item: fill in its name (and photo) from the store's page. */
+  async _hLookupLink(url) {
+    const d = this._dialog;
+    if (d?.kind !== "hoard-edit" || d.item.id || d.looking) return;
+    this._hSyncEdit();
+    if (PRODUCT_LINK.test(d.item.title || "")) d.item.title = "";
+    d.item.first_url = url;
+    d.looking = true;
+    d.lookedUp = url;
+    d.lookupNote = "";
+    this._renderDialog();
+    let found = null;
+    try {
+      found = await this._call({ type: "taskdragon/hoard_preview_url", plan_id: d.planId, url });
+    } catch (_err) {
+      /* reported by _call */
+    }
+    if (this._dialog !== d) return;
+    this._hSyncEdit();
+    d.looking = false;
+    if (found) {
+      d.item.first_url = found.url;
+      if (found.title && !(d.item.title || "").trim()) d.item.title = found.title;
+      if (found.image_url && !d.item.image_url) d.item.image_url = found.image_url;
+      const price = found.price != null ? ` · ${this._hMoney(found.price, this._hData(d.planId))} there now` : "";
+      d.lookupNote = found.from_page
+        ? `Name from ${found.retailer}${price}. Edit it if you like.`
+        : found.title
+          ? `${found.error || `${found.retailer}'s page has no product name`}, so the name comes from the link. Check it before adding.`
+          : `${found.error || `${found.retailer}'s page has no product name`}. Type a name; the link is still tracked.`;
+    }
+    this._renderDialog();
+  }
+
   async _hQuickAdd(planId) {
     const input = this.shadowRoot.querySelector(`[data-hoard-input="${CSS.escape(planId)}"]`);
     const title = input?.value.trim();
     if (!title) return;
     const item = this._hNewItem(planId);
+    if (PRODUCT_LINK.test(title)) return this._hQuickAddLink(planId, input, title, item.section_id);
+    if (title.length > 200) return this._showToast("Names can be up to 200 characters");
     try {
       const saved = await this._call({ type: "taskdragon/hoard_save_item", item: { plan_id: planId, title, section_id: item.section_id || null } });
       input.value = "";
@@ -5642,6 +5710,30 @@ class TaskDragonCard extends HTMLElement {
       this._showToast(`Added ${saved.title} as a concept tag — link a store or turn on the deal radar any time`);
     } catch (_err) {
       /* reported by _call */
+    }
+  }
+
+  /** A product link in the add box: name the item from the store's page and start tracking its price there. */
+  async _hQuickAddLink(planId, input, url, sectionId) {
+    input.disabled = true;
+    try {
+      const found = await this._call({ type: "taskdragon/hoard_preview_url", plan_id: planId, url });
+      input.value = "";
+      if (!found.title) {
+        // No name anywhere: the full form, with the link already in it.
+        const d = { kind: "hoard-edit", planId, item: this._hNewItem(planId, { section_id: sectionId || "", first_url: found.url, image_url: found.image_url || "" }), lookedUp: found.url };
+        d.lookupNote = `${found.error || `${found.retailer}'s page has no product name`}. Type a name; the link is still tracked.`;
+        return this._openDialog(d);
+      }
+      let saved = await this._call({ type: "taskdragon/hoard_save_item", item: { plan_id: planId, title: found.title, section_id: sectionId || null, ...(found.image_url ? { image_url: found.image_url } : {}) } });
+      this._hPut(saved);
+      saved = await this._call({ type: "taskdragon/hoard_add_url", item_id: saved.id, url: found.url });
+      this._hPut(saved);
+      this._showToast(`Added ${saved.title}${found.from_page ? "" : " (named from the link)"} — tracking its price at ${found.retailer}`);
+    } catch (_err) {
+      /* reported by _call */
+    } finally {
+      input.disabled = false;
     }
   }
 
@@ -5655,7 +5747,7 @@ class TaskDragonCard extends HTMLElement {
     return html`<h2><span class="grow">Bought “${it.title}”</span>${this._closeButton()}</h2>
       <p class="hint">TaskDragon keeps checking the stores during the return window and alerts you if the price drops below what you paid.</p>
       <div class="form">
-        <label>Price paid<input name="paid_price" type="number" min="0" step="0.01" inputmode="decimal" value="${it.best?.price ?? ""}" autofocus></label>
+        <label>Price paid${it.quantity > 1 ? ` (each, for ${it.quantity})` : ""}<input name="paid_price" type="number" min="0" step="0.01" inputmode="decimal" value="${it.best?.price ?? ""}" autofocus></label>
         <label>Date<input name="purchase_date" type="date" value="${this._today()}"></label>
         <label>Store<input name="store" list="hoard-stores-p" value="${it.best?.retailer || ""}" maxlength="120"></label>
         <label>Price protection<select name="protection_days">${choices.map(([n, l]) => html`<option value="${n}" ${n === days ? html`selected` : ""}>${l}</option>`)}</select></label>
@@ -6193,11 +6285,21 @@ class TaskDragonCard extends HTMLElement {
       return true;
     }
     if (d?.kind === "hoard-edit" && (el.name === "section_id" || el.name === "gift_for_person_id")) {
-      const v = this._hFormValues();
-      const keep = { ...v, target_price: v.target_price === "" ? null : Number(v.target_price), deal_max_price: v.deal_max_price === "" ? null : Number(v.deal_max_price) };
-      delete keep.first_url;
-      d.item = { ...d.item, ...keep };
+      this._hSyncEdit();
       this._renderDialog();
+      return true;
+    }
+    if (d?.kind === "hoard-edit" && el.name === "quantity") {
+      const each = this.shadowRoot.querySelector(".dialog [data-each]");
+      if (each) each.hidden = !(Number(el.value) > 1);
+      return true;
+    }
+    if (d?.kind === "hoard-edit" && !d.item.id && (el.dataset.hlink !== undefined || el.dataset.hname !== undefined)) {
+      // A pasted product link fills in the name: from the link box while the name is empty, or straight from the name box.
+      const value = el.value.trim();
+      const title = this.shadowRoot.querySelector('.dialog [name="title"]')?.value.trim() || "";
+      if (!PRODUCT_LINK.test(value) || value === d.lookedUp || (el.dataset.hlink !== undefined && title)) return false;
+      this._hLookupLink(value);
       return true;
     }
     return false;
@@ -6409,26 +6511,33 @@ class TaskDragonCard extends HTMLElement {
 
   /** "Remind: [phone] at [time]" for the task dialog; phones come from Home Assistant's companion apps. */
   _reminderFieldsHtml(t, people) {
+    const current = t.remind_target || "";
+    const placeholder = t.due_datetime ? fmtTime(new Date(t.due_datetime)) : { morning: "08:00", afternoon: "13:00", evening: "18:00" }[t.time_of_day_bucket] || "09:00";
+    return html`<div class="full remind-row">
+        <label>Phone reminder<select name="remind_target" data-remind-target>${this._notifyOptionsHtml(current, people, "No reminder")}</select></label>
+        <label>At<input type="time" name="remind_time" value="${t.remind_time || ""}" ${current ? "" : html`disabled`} aria-label="Reminder time"></label>
+      </div>
+      <span class="lastdone full remind-hint">${this._hasPhones()
+        ? `On the due date at this time (empty: ${placeholder}), and again every time it repeats. The notification has Done and Snooze buttons.`
+        : "No phones found. Install the Home Assistant companion app on a phone and sign in to get reminders here."}</span>`;
+  }
+
+  _hasPhones() {
+    return (this._board.notify_targets || []).some((x) => x.kind === "phone");
+  }
+
+  /** Options for a phone picker (task reminders, maintenance notifications); other notify services are listed for administrators only. */
+  _notifyOptionsHtml(current, people, empty) {
     const targets = this._board.notify_targets || [];
     const phones = targets.filter((x) => x.kind === "phone");
     const others = targets.filter((x) => x.kind !== "phone");
     const owner = (x) => x.people.map((p) => people.find((q) => q.entity_id === p)?.name).filter(Boolean).join(", ");
-    const current = t.remind_target || "";
     const missing = current && current !== "assigned" && !targets.some((x) => x.id === current);
-    const placeholder = t.due_datetime ? fmtTime(new Date(t.due_datetime)) : { morning: "08:00", afternoon: "13:00", evening: "18:00" }[t.time_of_day_bucket] || "09:00";
-    return html`<div class="full remind-row">
-        <label>Phone reminder<select name="remind_target" data-remind-target>
-          <option value="" ${current ? "" : html`selected`}>No reminder</option>
-          <option value="assigned" ${current === "assigned" ? html`selected` : ""}>Whoever it's assigned to</option>
-          ${phones.length ? html`<optgroup label="Phones & tablets">${phones.map((x) => html`<option value="${x.id}" ${x.id === current ? html`selected` : ""}>${x.name}${owner(x) ? ` (${owner(x)})` : ""}</option>`)}</optgroup>` : ""}
-          ${others.length ? html`<optgroup label="Other notify services">${others.map((x) => html`<option value="${x.id}" ${x.id === current ? html`selected` : ""}>${x.name}</option>`)}</optgroup>` : ""}
-          ${missing ? html`<option value="${current}" selected>${current} (not found)</option>` : ""}
-        </select></label>
-        <label>At<input type="time" name="remind_time" value="${t.remind_time || ""}" ${current ? "" : html`disabled`} aria-label="Reminder time"></label>
-      </div>
-      <span class="lastdone full remind-hint">${phones.length
-        ? `On the due date at this time (empty: ${placeholder}), and again every time it repeats. The notification has Done and Snooze buttons.`
-        : "No phones found. Install the Home Assistant companion app on a phone and sign in to get reminders here."}</span>`;
+    return html`<option value="" ${current ? "" : html`selected`}>${empty}</option>
+      <option value="assigned" ${current === "assigned" ? html`selected` : ""}>Whoever it's assigned to</option>
+      ${phones.length ? html`<optgroup label="Phones & tablets">${phones.map((x) => html`<option value="${x.id}" ${x.id === current ? html`selected` : ""}>${x.name}${owner(x) ? ` (${owner(x)})` : ""}</option>`)}</optgroup>` : ""}
+      ${others.length ? html`<optgroup label="Other notify services">${others.map((x) => html`<option value="${x.id}" ${x.id === current ? html`selected` : ""}>${x.name}</option>`)}</optgroup>` : ""}
+      ${missing ? html`<option value="${current}" selected>${current} (not found)</option>` : ""}`;
   }
 
   _historyHtml(history) {
@@ -6760,6 +6869,15 @@ class TaskDragonCard extends HTMLElement {
     )}`;
   }
 
+  /** NFC tags Home Assistant knows (Settings → Tags) as [tag id, name], from their tag.* entities. */
+  _mTags() {
+    const states = this._hass?.states || {};
+    return Object.keys(states)
+      .filter((e) => e.startsWith("tag.") && states[e].attributes?.tag_id)
+      .map((e) => [String(states[e].attributes.tag_id), states[e].attributes.friendly_name || String(states[e].attributes.tag_id)])
+      .sort((a, b) => a[1].localeCompare(b[1]));
+  }
+
   _mEntityList(id, domains) {
     const ids = Object.keys(this._hass?.states || {}).filter((e) => domains.some((d) => e.startsWith(`${d}.`))).sort().slice(0, 600);
     return html`<datalist id="${id}">${ids.map((e) => html`<option value="${e}">${this._hass.states[e].attributes?.friendly_name || ""}</option>`)}</datalist>`;
@@ -6880,6 +6998,9 @@ class TaskDragonCard extends HTMLElement {
     const admin = this._isAdmin();
     const softener = obj?.object_type === "water_softener";
     const triggerTypes = softener ? MAINT_TRIGGERS : MAINT_TRIGGERS.filter(([k]) => k !== "salt_level");
+    const tags = this._mTags();
+    const tagOther = !!t.nfc_tag_id && !tags.some(([id]) => id === t.nfc_tag_id);
+    const planNotify = mb?.plan?.settings?.notify_service;
     return html`<h2><span class="grow">${t.id ? html`Edit ${t.name} <span class="mid">${t.code}</span>` : "New maintenance task"}</span>${this._closeButton()}</h2>
       <div class="form mtask-form">
         <label class="full">Task<input name="name" value="${t.name || ""}" maxlength="200" placeholder="Replace Filter" autofocus></label>
@@ -6916,6 +7037,14 @@ class TaskDragonCard extends HTMLElement {
         <label>Rotate after each completion<span class="toggle-group">${people.map(
           (p) => html`<label class="inline"><input type="checkbox" name="rotation" value="${p.entity_id}" ${rotation.has(p.entity_id) ? html`checked` : ""}>${p.name}</label>`,
         )}</span></label>
+        <label class="full">Phone notification<select name="notify_target">${this._notifyOptionsHtml(
+          t.notify_target || "",
+          people,
+          planNotify ? `Maintenance settings (${this._reminderLabel(planNotify)})` : "No notification",
+        )}</select></label>
+        <span class="lastdone full remind-hint">${this._hasPhones()
+          ? "Sent when the task becomes due soon, overdue or triggered by a sensor. Tapping it opens the task."
+          : "No phones found. Install the Home Assistant companion app on a phone and sign in to get notifications here."}</span>
 
         <div class="full mgroup-head"><ha-icon icon="mdi:package-variant-closed"></ha-icon>Parts used</div>
         <div class="full">${parts.length
@@ -6927,7 +7056,10 @@ class TaskDragonCard extends HTMLElement {
           : html`<span class="lastdone">No parts yet — add them from the object's “Parts &amp; consumables”.</span>`}</div>
 
         <div class="full mgroup-head"><ha-icon icon="mdi:nfc-variant"></ha-icon>NFC &amp; manual</div>
-        <label>NFC tag ID<input name="nfc_tag_id" value="${t.nfc_tag_id || ""}" maxlength="128" placeholder="Scan, or paste the tag ID"></label>
+        ${tags.length
+          ? html`<label>NFC tag<select name="nfc_pick" data-nfc-pick>${this._mOptions(tags, t.nfc_tag_id, "No tag")}<option value="${NFC_OTHER}" ${tagOther ? html`selected` : ""}>Another tag ID…</option></select>
+              <input name="nfc_tag_id" value="${tagOther ? t.nfc_tag_id : ""}" maxlength="128" placeholder="Paste the tag ID" aria-label="NFC tag ID" ${tagOther ? "" : html`hidden`}></label>`
+          : html`<label>NFC tag ID<input name="nfc_tag_id" value="${t.nfc_tag_id || ""}" maxlength="128" placeholder="Scan, or paste the tag ID"></label>`}
         <label class="inline"><input type="checkbox" name="require_nfc" ${t.require_nfc ? html`checked` : ""}>Only complete by scanning the tag at the appliance</label>
         <label>Manual<select name="manual_doc_id">${this._mOptions(docs.map((doc) => [doc.id, doc.title]), t.manual_doc_id, "None")}</select></label>
         <label>Manual page<input type="number" name="manual_page" min="1" max="10000" value="${t.manual_page ?? ""}"></label>
@@ -7537,6 +7669,15 @@ class TaskDragonCard extends HTMLElement {
       this._renderDialog();
       return true;
     }
+    if (data.nfcPick !== undefined) {
+      // "Another tag ID…" opens the box to paste one into.
+      const input = el.closest("label")?.querySelector('[name="nfc_tag_id"]');
+      if (input) {
+        input.hidden = el.value !== NFC_OTHER;
+        if (!input.hidden) input.focus();
+      }
+      return true;
+    }
     if (dialog?.kind === "maint-task" && (data.mrerender !== undefined || data.ttype !== undefined || el.name === "object_id")) {
       this._mSyncTaskDraft();
       this._renderDialog();
@@ -7663,8 +7804,9 @@ class TaskDragonCard extends HTMLElement {
       trigger_logic: has("trigger_logic") ? val("trigger_logic") : draft.trigger_logic || "or",
       assigned_to: val("assigned_to") || null,
       rotation: checked("rotation"),
-      nfc_tag_id: (val("nfc_tag_id") || "").trim() || null,
+      nfc_tag_id: (has("nfc_pick") && val("nfc_pick") !== NFC_OTHER ? val("nfc_pick") : (val("nfc_tag_id") || "").trim()) || null,
       require_nfc: !!form.querySelector('[name="require_nfc"]')?.checked,
+      notify_target: val("notify_target") || null,
       manual_doc_id: val("manual_doc_id") || null,
       manual_page: num(val("manual_page")),
       notes: val("notes") || null,
