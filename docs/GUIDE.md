@@ -42,7 +42,7 @@ Everyday tips:
 
 ## Recurrence
 
-- **Calendar** (`FREQ=DAILY`, `FREQ=WEEKLY;BYDAY=TU,FR`, `FREQ=MONTHLY;BYMONTHDAY=1`, any RRULE): the next due date is the next occurrence after both today and the current due date, so a late completion never schedules the next one in the past.
+- **Calendar** (`FREQ=DAILY`, `FREQ=WEEKLY;BYDAY=TU,FR`, `FREQ=MONTHLY;BYMONTHDAY=1`, or any daily, weekly, monthly or yearly RRULE built from `INTERVAL`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `COUNT` and `UNTIL`): the next due date is the next occurrence after both today and the current due date, so a late completion never schedules the next one in the past.
 - **Rolling**: N days after the day you actually finished it.
 
 Completed recurring tasks stay checked until the rollover hour, then re-open, and their checklists reset with them. Streaks count consecutive on-time completions. Maintenance tasks have their own scheduling, described next.

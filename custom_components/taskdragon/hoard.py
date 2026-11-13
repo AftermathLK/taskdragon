@@ -671,6 +671,9 @@ class HoardManager:
         """
         section = await self._require_section(section_id, actor)
         children = await self.db.rows(HSECTIONS, {"parent_id": section_id})
+        if any(self.hidden_from(child, actor) for child in children):
+            # Deleting the occasion would drop a hidden category and leave its gifts unsorted, in plain view.
+            raise PlannerError("unauthorized", "Someone is keeping a secret in this section, so only they can remove it")
         gone = {section_id, *(c["id"] for c in children)}
         target = None
         if move_to:

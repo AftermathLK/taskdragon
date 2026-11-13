@@ -31,13 +31,47 @@ def normalize_rrule(rule: str | None) -> str | None:
     return text or None
 
 
+ALLOWED_FREQUENCIES = frozenset({"DAILY", "WEEKLY", "MONTHLY", "YEARLY"})
+ALLOWED_RULE_PARTS = frozenset({"FREQ", "INTERVAL", "BYDAY", "BYMONTHDAY", "BYMONTH", "COUNT", "UNTIL", "WKST"})
+MAX_INTERVAL = 1000
+# Occurrences walked from the series start before giving up (about 54 years of a daily rule).
+MAX_OCCURRENCE_STEPS = 20_000
+_MONTH_LENGTHS = {1: 31, 2: 29, 3: 31, 4: 30, 5: 31, 6: 30, 7: 31, 8: 31, 9: 30, 10: 31, 11: 30, 12: 31}
+
+
+def _int_list(raw: str, name: str) -> list[int]:
+    try:
+        return [int(value) for value in raw.split(",") if value]
+    except ValueError as err:
+        raise ValueError(f"{name} must be whole numbers") from err
+
+
 def validate_rrule(rule: str) -> str:
-    """Return the normalized rule or raise ``ValueError``."""
+    """Return the normalized rule or raise ``ValueError``.
+
+    Only date-based rules are accepted (daily, weekly, monthly, yearly) and only the
+    parts the planner understands, so evaluating a rule can never walk millions of
+    sub-daily occurrences or spin on a combination that never occurs.
+    """
     normalized = normalize_rrule(rule)
     if normalized is None:
         raise ValueError("empty recurrence rule")
-    if "FREQ=" not in normalized:
-        raise ValueError("recurrence rule must contain FREQ")
+    parts = dict(part.split("=", 1) for part in normalized.split(";") if "=" in part)
+    if parts.get("FREQ") not in ALLOWED_FREQUENCIES:
+        raise ValueError("recurrence must repeat daily, weekly, monthly or yearly")
+    unknown = sorted(set(parts) - ALLOWED_RULE_PARTS)
+    if unknown:
+        raise ValueError("unsupported recurrence option: " + ", ".join(unknown))
+    interval = _int_list(parts.get("INTERVAL", "1"), "INTERVAL")
+    if len(interval) != 1 or not 1 <= interval[0] <= MAX_INTERVAL:
+        raise ValueError(f"INTERVAL must be between 1 and {MAX_INTERVAL}")
+    months = _int_list(parts.get("BYMONTH", ""), "BYMONTH") or list(_MONTH_LENGTHS)
+    if any(month not in _MONTH_LENGTHS for month in months):
+        raise ValueError("BYMONTH must be between 1 and 12")
+    month_days = _int_list(parts.get("BYMONTHDAY", ""), "BYMONTHDAY")
+    longest = max(_MONTH_LENGTHS[month] for month in months)
+    if month_days and all(day == 0 or abs(day) > longest for day in month_days):
+        raise ValueError("that day of the month never occurs in the chosen months")
     rrulestr(normalized, dtstart=datetime(2020, 1, 1))
     return normalized
 
@@ -49,8 +83,13 @@ def next_calendar_occurrence(rule: str, anchor: date, after: date) -> date | Non
     """
     normalized = validate_rrule(rule)
     series = rrulestr(normalized, dtstart=datetime.combine(anchor, time()))
-    occurrence = series.after(datetime.combine(after, time(23, 59, 59)), inc=False)
-    return occurrence.date() if occurrence else None
+    limit = datetime.combine(after, time(23, 59, 59))
+    for steps, occurrence in enumerate(series):
+        if occurrence > limit:
+            return occurrence.date()
+        if steps >= MAX_OCCURRENCE_STEPS:
+            break
+    return None
 
 
 def first_calendar_occurrence(rule: str, anchor: date, on_or_after: date) -> date | None:

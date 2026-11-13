@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.2 (2026-11-12)
+
+Fixes from a code review. No new features and no database changes.
+
+- **A repeating rule can no longer freeze Home Assistant.** Rules repeat daily, weekly, monthly or yearly. Per-second, per-minute and hourly rules, and rules that can never occur (30 February), are refused when the task is saved. A rule whose start is decades back gives up instead of walking every date since.
+- **Restoring the oldest backup no longer deletes it.** The safety snapshot taken before a restore used to count against the number of snapshots kept, so the one being restored could be pruned first and the restore then failed.
+- **A missed backup is caught up.** If Home Assistant was restarting or busy at the scheduled minute, the day's backup is taken at the next check instead of being skipped.
+- **Secret gift categories stay secret.** Deleting an occasion that holds a category hidden from you is refused. It used to remove the category and leave its gifts unsorted, where the recipient could see them.
+- **Completing a maintenance task checks everything first.** A rejected completion (a negative cost, an unknown person) used to take the parts out of stock anyway. Two completions at the same moment now get their own record numbers and both come out of stock.
+- **One completion, one record.** Two people ticking off the same task at once, or a reminder's Done button racing the card, logged it twice and fired `taskdragon_task_completed` twice. Two people adding the same shopping item at once now merge it as usual.
+- A write interrupted at the wrong moment could block every later change until a restart. It now always leaves the database ready for the next one.
+
 ## 1.5.1 (2026-11-02)
 
 - **Maintenance tasks can notify a phone.** The maintenance task editor has a **Phone notification** field under *Who*, with the same choices as a task's phone reminder: whoever it's assigned to, a companion-app phone or tablet, or (administrators) any `notify.*` service. It gets the task's Due soon, Overdue and Triggered notifications. Tasks without one keep using the notify service in the maintenance settings.

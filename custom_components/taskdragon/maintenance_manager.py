@@ -16,6 +16,7 @@ latches, a count increments, the salt model learns).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -196,6 +197,8 @@ class MaintenanceManager:
         self._watch: dict[str, list[tuple[str, str, dict[str, Any]]]] = {}
         self._learn_cache: dict[tuple[str, int], dict[str, Any] | None] = {}
         self._nfc_listen: dict[str, Any] | None = None
+        # One completion at a time: stock, the event number and the device action are read-modify-write.
+        self._complete_lock = asyncio.Lock()
         # Set by the Home Assistant runtime.
         self.run_action: Callable[[dict[str, Any], Actor], Any] | None = None
         planner.completion_hooks.append(self._on_planner_task_completed)
@@ -1042,6 +1045,50 @@ class MaintenanceManager:
         parts: Sequence[Mapping[str, Any]] | None = None,
         completed_at: Any = None,
         salt: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Complete a task. Every input is checked before anything is changed, and completions run one at a time."""
+        if feedback is not None and feedback not in FEEDBACK_CHOICES:
+            raise PlannerError("invalid", "Unknown feedback")
+        _number(cost, minimum=0, maximum=1e9, name="Cost")
+        _number(duration_minutes, minimum=0, maximum=100000, name="Duration")
+        _long_text(notes, 4000)
+        if performed_by:
+            _entity(performed_by, domains=("person",), name="Performed by")
+        for entry in parts or []:
+            _number(entry.get("quantity"), minimum=0, maximum=100000, name="Quantity")
+        for key in ("level", "bags"):
+            _number((salt or {}).get(key), minimum=0, maximum=100000, name="Salt " + key)
+        async with self._complete_lock:
+            return await self._complete_locked(
+                task_id,
+                actor,
+                method=method,
+                cost=cost,
+                duration_minutes=duration_minutes,
+                notes=notes,
+                feedback=feedback,
+                performed_by=performed_by,
+                photo_doc_id=photo_doc_id,
+                parts=parts,
+                completed_at=completed_at,
+                salt=salt,
+            )
+
+    async def _complete_locked(
+        self,
+        task_id: str,
+        actor: Actor,
+        *,
+        method: str,
+        cost: Any,
+        duration_minutes: Any,
+        notes: Any,
+        feedback: str | None,
+        performed_by: str | None,
+        photo_doc_id: str | None,
+        parts: Sequence[Mapping[str, Any]] | None,
+        completed_at: Any,
+        salt: Mapping[str, Any] | None,
     ) -> dict[str, Any]:
         task = await self._task(task_id)
         obj = await self._object(task["object_id"])

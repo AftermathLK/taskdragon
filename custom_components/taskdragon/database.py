@@ -1024,13 +1024,21 @@ class TaskDragonDB:
     async def _tx(self) -> AsyncIterator[aiosqlite.Connection]:
         assert self._lock is not None
         async with self._lock:
-            await self.conn.execute("BEGIN IMMEDIATE")
             try:
+                await self.conn.execute("BEGIN IMMEDIATE")
                 yield self.conn
+                await self.conn.execute("COMMIT")
             except BaseException:
-                await self.conn.execute("ROLLBACK")
+                # Also covers a cancelled BEGIN (it still runs on the worker thread) and a COMMIT
+                # that failed (disk full): the one shared connection must never stay inside a transaction.
+                await self._rollback_quietly()
                 raise
-            await self.conn.execute("COMMIT")
+
+    async def _rollback_quietly(self) -> None:
+        try:
+            await asyncio.shield(self.conn.execute("ROLLBACK"))
+        except (sqlite3.Error, RuntimeError, ValueError):
+            pass  # nothing was open (BEGIN itself failed) or the connection is already closed
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[TaskDragonDB]:

@@ -264,9 +264,11 @@ class BackupManager:
     async def list_snapshots(self) -> list[dict[str, Any]]:
         return await self._run(self._list)
 
-    def _prune(self, retention: int) -> list[str]:
+    def _prune(self, retention: int, keep: Iterable[str] = ()) -> list[str]:
+        """Remove the oldest snapshots beyond ``retention``; names in ``keep`` are never removed or counted."""
+        protected = set(keep)
         removed = []
-        for item in self._list()[retention:]:
+        for item in [entry for entry in self._list() if entry["name"] not in protected][retention:]:
             try:
                 os.remove(os.path.join(self.backup_dir, item["name"]))
                 removed.append(item["name"])
@@ -292,14 +294,14 @@ class BackupManager:
         async with self._lock:
             return await self._create_snapshot(kind)
 
-    async def _create_snapshot(self, kind: str) -> dict[str, Any]:
+    async def _create_snapshot(self, kind: str, keep: Iterable[str] = ()) -> dict[str, Any]:
         await self._run(_makedirs, self.backup_dir)
         taken = {item["name"] for item in await self.list_snapshots()}
         name = snapshot_name(self._local_now(), kind, taken)
         path = os.path.join(self.backup_dir, name)
         manifest = await self._export(path, kind)
         settings = await self.settings()
-        await self._run(self._prune, settings["retention"])
+        await self._run(self._prune, settings["retention"], set(keep))
         size = (await self._run(os.stat, path)).st_size
         return {
             "name": name,
@@ -328,9 +330,18 @@ class BackupManager:
         """Called every minute: take the scheduled snapshot at the configured time, once a day."""
         settings = await self.settings()
         now = self._local_now()
-        if not settings["enabled"] or now.strftime("%H:%M") != settings["time"] or self._last_auto == now.date():
+        today = now.date()
+        # At or after the configured time, once a day: a minute missed while Home Assistant was
+        # restarting or busy is caught up instead of skipping the whole day.
+        if not settings["enabled"] or now.strftime("%H:%M") < settings["time"] or self._last_auto == today:
             return None
-        self._last_auto = now.date()
+        if self._last_auto is None:
+            # First check since a restart: don't repeat a scheduled snapshot already taken today.
+            stamp = today.strftime("%Y%m%d")
+            if any(item["kind"] == "snapshot" and item["taken_at"].replace("-", "").startswith(stamp) for item in await self.list_snapshots()):
+                self._last_auto = today
+                return None
+        self._last_auto = today
         try:
             return await self.create_snapshot("snapshot")
         except (BackupError, OSError, sqlite3.Error) as err:
@@ -602,13 +613,17 @@ class BackupManager:
         async with self._lock:
             current = await self.db.schema_version()
             parsed = await self._run(self._read_backup, path, current)
-            safety = await self._create_snapshot("pre_restore")
+            # The snapshot being restored must survive the safety snapshot's pruning.
+            safety = await self._create_snapshot("pre_restore", keep={os.path.basename(path)})
             self.restoring = True
             try:
                 if self._before_restore is not None:
                     await self._before_restore()
                 # Files first: a file without a row is cleaned up later, a row without its file is not.
-                docs = await self._run(self._restore_documents, path, parsed["documents"]) if parsed["documents"] else {"restored": 0, "present": 0}
+                try:
+                    docs = await self._run(self._restore_documents, path, parsed["documents"]) if parsed["documents"] else {"restored": 0, "present": 0}
+                except (OSError, zipfile.BadZipFile) as err:
+                    raise BackupError(f"The backup's documents could not be read; nothing was changed ({err})") from err
                 try:
                     db_report = await self.db.restore_portable(parsed["tables"], mode=mode)
                 except ValueError as err:

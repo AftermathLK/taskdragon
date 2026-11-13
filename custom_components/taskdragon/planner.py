@@ -1545,23 +1545,32 @@ class Planner:
                 )
 
         async with self.db.transaction():
-            undo["log_id"] = await self.db.tx_log_completion(
-                task,
-                person_entity_id=actor.person,
-                user_id=actor.user_id,
-                user_name=actor.user_name,
-                completed_at=now_iso,
-            )
-            for child in await self.db.descendants(task["uid"]):
-                if child["status"] != STATUS_COMPLETED:
-                    undo["children"].append({"uid": child["uid"], "status": child["status"]})
-                    await self.db.tx_update_task(
-                        child["uid"], {"status": STATUS_COMPLETED, "completed_at": now_iso, "completed_by": actor.label}
-                    )
-            extra["undo"] = undo
-            changes["extra"] = extra
-            await self.db.tx_update_task(task["uid"], changes)
-            await self.db.tx_delete_snooze_rules(task["uid"])
+            # Checked again under the writer lock: a second tap, another phone or a reminder
+            # button may have completed the task while this call was working out the next date.
+            fresh = await self.db.get_task(task["uid"])
+            if fresh is None:
+                raise PlannerError("task_not_found", f"Task {task['uid']} not found")
+            already_done = fresh["status"] == STATUS_COMPLETED
+            if not already_done:
+                undo["log_id"] = await self.db.tx_log_completion(
+                    task,
+                    person_entity_id=actor.person,
+                    user_id=actor.user_id,
+                    user_name=actor.user_name,
+                    completed_at=now_iso,
+                )
+                for child in await self.db.descendants(task["uid"]):
+                    if child["status"] != STATUS_COMPLETED:
+                        undo["children"].append({"uid": child["uid"], "status": child["status"]})
+                        await self.db.tx_update_task(
+                            child["uid"], {"status": STATUS_COMPLETED, "completed_at": now_iso, "completed_by": actor.label}
+                        )
+                extra["undo"] = undo
+                changes["extra"] = extra
+                await self.db.tx_update_task(task["uid"], changes)
+                await self.db.tx_delete_snooze_rules(task["uid"])
+        if already_done:
+            return {"task": fresh, "unblocked": [], "next_due": fresh["due_date"]}
 
         acquired_plans = await self.db.set_bom_acquired_for_task(task["uid"], True)
         changes_made = await self._resolve_blocking()
@@ -1824,16 +1833,17 @@ class Planner:
             raise PlannerError("invalid", "Nothing to add")
         qty_text = (str(quantity).strip() if quantity else None) or (parsed.raw_quantity if parsed.quantity else None)
         key = name_key(name)
-        existing = [
-            task
-            for task in await self.db.list_tasks(plan_id, top_level_only=True)
-            if name_key(task["summary"]) == key
-        ]
-        open_match = next((t for t in existing if t["status"] != STATUS_COMPLETED), None)
-        done_match = next((t for t in existing if t["status"] == STATUS_COMPLETED), None)
-        cat = category or (open_match or done_match or {}).get("category") or await self._category_for(name, plan)
         merged = False
         async with self.db.transaction():
+            # Looked up under the writer lock, so two people adding "milk" at once merge instead of duplicating.
+            existing = [
+                task
+                for task in await self.db.list_tasks(plan_id, top_level_only=True)
+                if name_key(task["summary"]) == key
+            ]
+            open_match = next((t for t in existing if t["status"] != STATUS_COMPLETED), None)
+            done_match = next((t for t in existing if t["status"] == STATUS_COMPLETED), None)
+            cat = category or (open_match or done_match or {}).get("category") or await self._category_for(name, plan)
             if open_match is not None:
                 combined = combine_quantity_text(open_match["quantity"], qty_text) if qty_text else open_match["quantity"]
                 changes: dict[str, Any] = {}
