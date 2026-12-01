@@ -97,6 +97,25 @@ def first_calendar_occurrence(rule: str, anchor: date, on_or_after: date) -> dat
     return next_calendar_occurrence(rule, anchor, on_or_after - timedelta(days=1))
 
 
+def calendar_occurrences(rule: str, anchor: date, after: date, until: date, limit: int = 500) -> list[date]:
+    """Occurrences strictly after ``after`` and on or before ``until`` (at most ``limit``).
+
+    Used to show the coming repeats of a calendar-recurring task on the native
+    calendar; raises ``ValueError`` for a rule :func:`validate_rrule` rejects.
+    """
+    normalized = validate_rrule(rule)
+    series = rrulestr(normalized, dtstart=datetime.combine(anchor, time()))
+    start = datetime.combine(after, time(23, 59, 59))
+    end = datetime.combine(until, time(23, 59, 59))
+    found: list[date] = []
+    for steps, occurrence in enumerate(series):
+        if occurrence > end or len(found) >= limit or steps >= MAX_OCCURRENCE_STEPS:
+            break
+        if occurrence > start:
+            found.append(occurrence.date())
+    return found
+
+
 def next_due_date(
     *,
     mode: str,

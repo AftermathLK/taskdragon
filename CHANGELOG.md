@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.0 (2026-12-01)
+
+TaskDragon now shows up in Home Assistant's own calendar, dashboards and automations, not just its card. No database changes.
+
+- **A calendar for every household plan** (`calendar.taskdragon_*`, read-only). Due dates show on the Calendar dashboard, in calendar cards and to `calendar.get_events` and calendar triggers. Timed tasks last their estimate, repeating tasks show their coming repeats, maintenance shows next due dates and packing shows trips. Meal-plan cook and prep tasks appear on the chores calendar. Shopping and packing calendars start disabled. Pantries, wishlists and private plans get none.
+- **Sensors for automations**: tasks due today and overdue, tasks left per household member, maintenance overdue and due soon, pantry items low or out, and each water softener's salt level and days left. Binary sensors turn on while tasks are overdue, maintenance needs attention, the pantry runs low or a softener's salt drops below its warning level. Only household plans count; private plans, wishlists and templates never do.
+- No sensor for wishlist price alerts: a count of deals could give away a gift. The `taskdragon_price_alert` event (which already hides secret gifts) remains the way to automate on them.
+- See *Calendars, sensors and binary sensors* in the reference for every entity and attribute.
+
 ## 1.5.2 (2026-11-12)
 
 Fixes from a code review. No new features and no database changes.

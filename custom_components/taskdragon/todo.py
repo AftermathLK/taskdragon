@@ -30,8 +30,6 @@ from homeassistant.components.todo import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -40,7 +38,6 @@ from .const import (
     ARCHETYPE_MAINTENANCE,
     ARCHETYPE_PACKING,
     ARCHETYPE_PANTRY,
-    DOMAIN,
     SIGNAL_PLAN_ADDED,
     SIGNAL_PLAN_REMOVED,
     SIGNAL_UPDATED,
@@ -50,9 +47,9 @@ from .const import (
     STOCK_IN,
     STOCK_LOW,
     TRIP_ARCHIVED,
-    VERSION,
 )
 from .coordinator import TaskDragonCoordinator
+from .entity import async_remove_entity, device_info
 from .planner import PlannerError
 from .timeutil import parse_date, parse_datetime
 
@@ -103,13 +100,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     @callback
     def plan_removed(plan_id: str) -> None:
         entity = entities.pop(plan_id, None)
-        if entity is None:
-            return
-        registry = er.async_get(hass)
-        if entity.entity_id and registry.async_get(entity.entity_id):
-            registry.async_remove(entity.entity_id)
-        else:
-            hass.async_create_task(entity.async_remove())
+        if entity is not None:
+            async_remove_entity(hass, entity)
 
     entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_PLAN_ADDED, plan_added))
     entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_PLAN_REMOVED, plan_removed))
@@ -138,14 +130,7 @@ class TaskDragonTodoList(TodoListEntity):
         self._maint: dict[str, dict[str, Any]] = {}
         self._attr_todo_items = []
         self._trip_names: dict[str, str] = {}
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, coordinator.entry.entry_id)},
-            name="TaskDragon",
-            manufacturer="TaskDragon",
-            model="Household planner",
-            sw_version=VERSION,
-            entry_type=DeviceEntryType.SERVICE,
-        )
+        self._attr_device_info = device_info(coordinator)
         self._attr_extra_state_attributes = {"plan_id": plan["id"], "archetype": plan["archetype"]}
 
     async def async_added_to_hass(self) -> None:

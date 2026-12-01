@@ -8,7 +8,7 @@ can be unit tested without a Home Assistant installation.
 from __future__ import annotations
 
 DOMAIN = "taskdragon"
-VERSION = "1.5.2"
+VERSION = "1.6.0"
 
 DB_FILENAME = "taskdragon.db"
 
@@ -31,6 +31,7 @@ EVENT_PRICE_ALERT = "taskdragon_price_alert"
 SIGNAL_UPDATED = "taskdragon_updated_signal"
 SIGNAL_PLAN_ADDED = "taskdragon_plan_added"
 SIGNAL_PLAN_REMOVED = "taskdragon_plan_removed"
+SIGNAL_STATS = "taskdragon_stats"  # the household snapshot behind the sensors was refreshed
 
 # ---------------------------------------------------------------------------
 # Config entry options

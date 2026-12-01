@@ -1538,6 +1538,20 @@ class TaskDragonDB:
         sql += " ORDER BY plan_id, position, created_at"
         return [TASKS.decode(row) for row in await self._fetchall(sql, params)]
 
+    async def list_dated_tasks(self, plan_id: str, until: str) -> list[dict[str, Any]]:
+        """Top-level tasks of a plan with a due date on or before ``until`` (ISO date), for the calendar.
+
+        Snoozed tasks are left out, as on the native to-do list. The plan index narrows
+        the scan; callers drop tasks that end before their window (recurring tasks can
+        repeat into it).
+        """
+        rows = await self._fetchall(
+            "SELECT * FROM tasks WHERE plan_id = ? AND parent_uid IS NULL AND due_date IS NOT NULL "
+            "AND due_date <= ? AND status != 'snoozed' ORDER BY due_date, position",
+            (plan_id, until),
+        )
+        return [TASKS.decode(row) for row in rows]
+
     async def get_task(self, uid: str) -> dict[str, Any] | None:
         return await self._get(TASKS, uid)
 

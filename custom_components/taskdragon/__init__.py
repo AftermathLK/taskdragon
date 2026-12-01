@@ -2,8 +2,9 @@
 
 Runs entirely inside Home Assistant Core: data lives in
 ``<config>/.storage/taskdragon.db`` (SQLite via aiosqlite), plans are exposed as
-native ``todo.*`` entities, and the bundled ``taskdragon-card`` Lovelace card /
-sidebar panel talks to the custom WebSocket API.
+native ``todo.*`` and ``calendar.*`` entities, household counts as ``sensor.*``
+and ``binary_sensor.*`` entities, and the bundled ``taskdragon-card`` Lovelace
+card / sidebar panel talks to the custom WebSocket API.
 """
 
 from __future__ import annotations
@@ -40,7 +41,7 @@ from .services import async_register_services
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.TODO]
+PLATFORMS: list[Platform] = [Platform.TODO, Platform.CALENDAR, Platform.SENSOR, Platform.BINARY_SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 FRONTEND_REGISTERED = f"{DOMAIN}_frontend_registered"
 

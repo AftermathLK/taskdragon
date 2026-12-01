@@ -27,7 +27,7 @@
 
 ---
 
-TaskDragon is a Home Assistant custom integration plus a dashboard card and sidebar panel. It keeps a household's lists in one SQLite file inside Home Assistant (`.storage/taskdragon.db`), exposes every shared plan as a native `todo.*` entity, and adds what plain to-do lists can't do: recurring chores with streaks, a shopping grid that merges quantities, a Mealie recipe browser and cooking view, an asset register with sensor-driven maintenance, a wishlist and gift planner that tracks prices across stores, a camera barcode scanner, and portable backups.
+TaskDragon is a Home Assistant custom integration plus a dashboard card and sidebar panel. It keeps a household's lists in one SQLite file inside Home Assistant (`.storage/taskdragon.db`), exposes every shared plan as native `todo.*` and `calendar.*` entities (plus `sensor.*` / `binary_sensor.*` counts for automations), and adds what plain to-do lists can't do: recurring chores with streaks, a shopping grid that merges quantities, a Mealie recipe browser and cooking view, an asset register with sensor-driven maintenance, a wishlist and gift planner that tracks prices across stores, a camera barcode scanner, and portable backups.
 
 <table>
   <tr>
@@ -258,7 +258,7 @@ plan: Groceries        # plan name or id
 - **Local-first.** Data stays in Home Assistant. The only outside calls are the ones you set up: your Mealie server, Open Food Facts for unknown barcodes, and for the wishlist the store pages you add, the deal radar's searches (Slickdeals, Reddit) and UPCitemdb for scanned products. Only the page address, search words or barcode number are sent, and an administrator can turn each one off.
 - **Gifts stay secret on the server.** A gift is never sent to the person it's for, stealth items only to whoever added them, and alerts about secret gifts leave out the name and price. Wishlists get no `todo.*` entity. This protects gifts in the app, not from administrators: a portable backup holds every gift and the key to the hiding-spot notes, and an administrator can read Home Assistant's files.
 - **Store links can't reach your network.** The price tracker only fetches public `http(s)` addresses on the standard ports, re-checks every redirect, and refuses DNS answers that point inside your network, so a pasted link can't probe your router or Home Assistant.
-- **Private lists are filtered on the server.** Every command checks each id against the signed-in user, and other people's private items answer exactly like items that don't exist. Private lists get no `todo.*` entity.
+- **Private lists are filtered on the server.** Every command checks each id against the signed-in user, and other people's private items answer exactly like items that don't exist. Private lists get no `todo.*` or `calendar.*` entity and never count toward the sensors.
 - **Secrets stay on the server.** The Mealie token never reaches the browser; recipe photos come through an authenticated proxy.
 - **Escape-by-default rendering** with an allow-list sanitizer, parameterized SQL everywhere, server-side undo tokens, and administrator-only backups and household settings.
 

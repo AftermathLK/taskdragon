@@ -18,6 +18,9 @@ Responsibilities:
 * Phone reminders for tasks (:mod:`.reminders`): sent from the minute tick to
   companion-app devices, with Done / Snooze buttons answered through the
   ``mobile_app_notification_action`` event.
+* The household snapshot behind the native sensors (:mod:`.household_stats`):
+  refreshed shortly after every change and every few minutes (dates roll over
+  and softener meters tick without a database change).
 
 The Mealie URL and token come from ``ConfigEntry.data`` and stay inside this
 object and the client; nothing derived from them except recipe links is ever
@@ -39,6 +42,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     async_call_later,
@@ -98,6 +102,7 @@ from .const import (
     PANEL_URL_PATH,
     SIGNAL_PLAN_ADDED,
     SIGNAL_PLAN_REMOVED,
+    SIGNAL_STATS,
     SIGNAL_UPDATED,
     SNOOZE_ALL_HOME,
     SNOOZE_ENTITY_STATE,
@@ -112,6 +117,7 @@ from .const import (
 )
 from .database import TaskDragonDB
 from .hoard import HoardManager, SecretBox, alert_message
+from .household_stats import household_snapshot
 from .kitchen import build_prep_steps, ingredient_lines, leftover_summary, parse_configured_rules
 from .maintenance_runtime import MaintenanceRuntime
 from .mealie_client import InvalidMealieUrl, MealieAuthError, MealieClient, MealieError, item_hash, item_text
@@ -143,6 +149,8 @@ HOARD_FIRST_TICK_SECONDS = 120
 HOARD_SECRETS_FILE = "hoard.key"  # name inside portable backups (secrets/hoard.key)
 BRAIN_DUMP_LIMIT = 30  # per user ...
 BRAIN_DUMP_WINDOW = 600  # ... per ten minutes
+STATS_INTERVAL = timedelta(minutes=5)
+STATS_COOLDOWN = 2.0  # seconds: a burst of changes refreshes the sensors once
 
 
 class TaskDragonCoordinator:
@@ -221,6 +229,11 @@ class TaskDragonCoordinator:
         self._known_plans: set[str] = set()
         self._tasks: set[asyncio.Task] = set()
         self._shutting_down = False
+        self.stats: dict[str, Any] | None = None
+        self._stats_lock = asyncio.Lock()
+        self._stats_debouncer = Debouncer(
+            hass, _LOGGER, cooldown=STATS_COOLDOWN, immediate=False, function=self._schedule_stats_refresh
+        )
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -265,6 +278,7 @@ class TaskDragonCoordinator:
             self._unsubs.append(async_track_time_interval(self.hass, self._mealie_tick, timedelta(minutes=minutes)))
         self._unsubs.append(async_track_time_interval(self.hass, self._hoard_tick, HOARD_TICK))
         self._unsubs.append(async_call_later(self.hass, HOARD_FIRST_TICK_SECONDS, self._hoard_tick))
+        self._unsubs.append(async_track_time_interval(self.hass, self._stats_tick, STATS_INTERVAL))
 
         # Catch up on anything that happened while Home Assistant was down.
         await self.planner.process_rollover()
@@ -272,6 +286,7 @@ class TaskDragonCoordinator:
         await self.planner.process_trips()
         await self.async_refresh_listeners()
         await self._startup_catch_up()
+        await self.async_refresh_stats()
         if self.mealie is not None:
             self.entry.async_create_background_task(self.hass, self.async_sync_mealie(), "taskdragon_mealie_initial_sync")
 
@@ -289,6 +304,7 @@ class TaskDragonCoordinator:
         if self._flush_handle:
             self._flush_handle.cancel()
             self._flush_handle = None
+        self._stats_debouncer.async_shutdown()
         # Let in-flight listener/propagation work finish before the database goes away.
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
@@ -622,6 +638,32 @@ class TaskDragonCoordinator:
         async_dispatcher_send(self.hass, SIGNAL_UPDATED, plan_ids)
         self.hass.bus.async_fire(EVENT_UPDATED, {"plan_ids": sorted(plan_ids)})
         self._spawn(self._after_change(plan_ids), "taskdragon_after_change")
+        self._stats_debouncer.async_schedule_call()
+
+    # ------------------------------------------------------------------
+    # Household snapshot (native sensors)
+    # ------------------------------------------------------------------
+    @callback
+    def _schedule_stats_refresh(self) -> None:
+        self._spawn(self.async_refresh_stats(), "taskdragon_stats")
+
+    @callback
+    def _stats_tick(self, _now: datetime) -> None:
+        if not self.backups.restoring:
+            self._schedule_stats_refresh()
+
+    async def async_refresh_stats(self) -> None:
+        """Recount what the sensors show and tell them (never raises: sensors keep their last values)."""
+        if self._shutting_down or self.backups.restoring:
+            return
+        async with self._stats_lock:
+            try:
+                self.stats = await household_snapshot(self.db, self.planner, self.maintenance.manager, self.household())
+            except Exception:  # noqa: BLE001 - a failed count must not break the change that triggered it
+                _LOGGER.exception("Could not refresh TaskDragon's sensors")
+                return
+        if not self._shutting_down:
+            async_dispatcher_send(self.hass, SIGNAL_STATS)
 
     @property
     def closing(self) -> bool:

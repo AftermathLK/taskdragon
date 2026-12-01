@@ -65,11 +65,53 @@ automation:
 
 For private lists, the name fields are `null` and `private` is `true`. For example, to notify the assignee when a "next time I'm home" task wakes up, trigger on `taskdragon_task_unsnoozed`.
 
+### Calendars, sensors and binary sensors
+
+Besides one `todo.*` entity per household plan, TaskDragon adds these entities to its **TaskDragon** device. Entity state is readable by every Home Assistant user, so private plans, wishlists and templates never count toward any of them.
+
+**Calendars** (`calendar.taskdragon_<plan>`): one read-only calendar per household plan except pantries. They work with the Calendar dashboard, calendar cards, `calendar.get_events` and calendar triggers. Editing stays on the to-do entity and the card.
+
+- A task with a due time is a timed event lasting its estimate (30 minutes without one); a due date alone is an all-day event. Snoozed tasks, subtasks, finished one-off tasks and items of archived trips are left out.
+- A task that repeats on a calendar rule (*Weekly on Tue*) also shows its coming repeats, up to about 13 months ahead. They follow the same rule as completing it: an overdue weekly chore shows its missed day and then the repeats after today. A task that repeats *N days after it was done* only shows its current due date.
+- Maintenance calendars show each task's next due date. Packing calendars also show trips from their start to end date. Cook and prep tasks from Mealie meal plans are on the chores plan's calendar.
+- Shopping and packing calendars start disabled; enable them under the entity's settings if you want them.
+
+**Sensors and binary sensors** update a couple of seconds after any change and every 5 minutes (dates roll over and softener meters tick without a change):
+
+| Entity | State | Attributes |
+| --- | --- | --- |
+| `sensor.taskdragon_tasks_due_today` | open tasks due today on quick lists, chore plans and projects | `tasks` (summary, plan, due, assigned_to; first 20) |
+| `sensor.taskdragon_tasks_overdue` | open tasks due before today, same plans | `tasks` |
+| `sensor.taskdragon_<person>_tasks_left` | one per household member: their open tasks due today or overdue | `person`, `due_today`, `overdue`, `tasks` |
+| `sensor.taskdragon_maintenance_overdue` | overdue maintenance tasks | `triggered`, `tasks` (overdue and triggered, worst first) |
+| `sensor.taskdragon_maintenance_due_soon` | maintenance tasks due soon | `tasks` |
+| `sensor.taskdragon_pantry_low_stock` | pantry items marked low or out | `low`, `out`, `items` |
+| `sensor.taskdragon_<softener>_salt_level` | one per water softener: estimated salt level, % | `level`, `label`, `below_warning`, `confidence` |
+| `sensor.taskdragon_<softener>_salt_days_left` | days until the salt runs out at recent water use | `days_until_refill` (until the warning level), `daily_use`, `unit`, `confidence` |
+| `binary_sensor.taskdragon_tasks_overdue` | on while any household task is overdue (problem) | |
+| `binary_sensor.taskdragon_maintenance_needs_attention` | on while any maintenance task is overdue or triggered | |
+| `binary_sensor.taskdragon_pantry_low_stock` | on while any pantry item is low or out | |
+| `binary_sensor.taskdragon_<softener>_salt_low` | on while the salt is below its warning level (unknown until the softener has a reading) | `percent`, `label`, `days_until_refill` |
+
+Softener sensors stay unknown until the salt model has a fill or level to start from, and the days-left sensor until it has seen a few days of water use. Wishlist price alerts have no sensor, because a count of deals can give a gift away; automate on the `taskdragon_price_alert` event instead.
+
+```yaml
+# Turn the hallway light amber while chores are overdue
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.taskdragon_tasks_overdue
+    to: "on"
+actions:
+  - action: light.turn_on
+    target: { entity_id: light.hallway }
+    data: { color_name: orange }
+```
+
 **Phone reminders** (the task editor's *Phone reminder*) call `notify.<service>` with `title` (the task), `message` (*Due today* or *Due at 14:30*, the repeat and the list) and companion-app `data`: `tag: taskdragon-task-<uid>` (a newer reminder replaces an older one), `url` / `clickAction` (`/taskdragon?task=<uid>`, which opens the task) and two `actions`, `TASKDRAGON_DONE_<uid>` and `TASKDRAGON_SNOOZE_<uid>`. TaskDragon listens for `mobile_app_notification_action` and completes or snoozes the task (60 minutes) as the user whose phone sent it, provided that user can see the task's list. The phone list comes from `mobile_app` config entries whose `notify.mobile_app_<device>` service exists. For maintenance, a task's **Phone notification** (a phone, `assigned`, or for administrators any `notify.*` service) gets its Due soon / Overdue / Triggered notifications; tasks without one use the `notify.*` service in the plan's **Settings** (administrators). Or build your own automation on `taskdragon_maintenance_due`.
 
 ## Privacy & security
 
-- **Private lists are filtered on the server.** A private category, including each user's "My Quick List", is returned only to its owner and the household members it's explicitly shared with. Every WebSocket command checks each plan, task, section, trip, pantry or BOM id it's given against the signed-in user before doing anything. Ids the user can't see answer `not_found`, exactly like ids that don't exist. Administrators get no back door through the API. Private lists have no `todo.*` entity, because entity state is readable by every Home Assistant user, and bus events for them carry no task text.
+- **Private lists are filtered on the server.** A private category, including each user's "My Quick List", is returned only to its owner and the household members it's explicitly shared with. Every WebSocket command checks each plan, task, section, trip, pantry or BOM id it's given against the signed-in user before doing anything. Ids the user can't see answer `not_found`, exactly like ids that don't exist. Administrators get no back door through the API. Private lists have no `todo.*` or `calendar.*` entity and never count toward TaskDragon's sensors, because entity state is readable by every Home Assistant user, and bus events for them carry no task text.
 - **Admin-only changes**: deleting a household category (`taskdragon/delete_plan`), listing Mealie shopping lists and running shift balancing use Home Assistant's `require_admin`. Changing routing roles, Mealie links, archiving, or making a household list private also need an administrator (or the list's creator). Owners delete their own private lists with `taskdragon/delete_private_plan`. Tab order, hidden tabs and collapsed sections are per-user preferences.
 - **Mealie credentials** live in the config entry's `data` (`.storage/core.config_entries`; protected by file permissions, not encrypted), never in options, entity attributes, WebSocket payloads or the card. The card receives a sync status and, in the recipe browser, recipe names, categories and Mealie links, but never the token. Recipe photos are fetched by Home Assistant and passed to the card through an authenticated endpoint (`/api/taskdragon/mealie_image/…`), so they work away from home. That endpoint only accepts recipe ids, only passes through real image types up to 3 MB, and serves them with `nosniff` and a sandboxing CSP. All Mealie traffic goes from Home Assistant's own HTTP session, with a 10-second timeout, no redirects (so the token is never replayed to another host), percent-encoded path segments and validated recipe slugs. Error messages and logs never contain the URL, the token or response bodies. Upgrading from 1.0 moves an existing token out of options automatically.
 - **Diagnostics** (Settings → Devices & services → TaskDragon → ⋮ → Download diagnostics) contain settings and counts only; the token, URLs, user ids, calendars and private list names are `**REDACTED**`.
@@ -95,6 +137,12 @@ custom_components/taskdragon/
 │                      completion_logs, pantry_items, snooze_rules, bom_items, item_history, user_prefs, barcode_mappings,
 │                      hoard_sections, hoard_items, tracked_item_urls, price_history, hoard_deals, …)
 ├── todo.py            one native TodoListEntity per household plan
+├── calendar.py        one read-only CalendarEntity per household plan (events from calendar_feed.py)
+├── calendar_feed.py   task, repeat, maintenance and trip events for the calendars
+├── sensor.py          household counts, per-person tasks left, softener salt level and days left
+├── binary_sensor.py   overdue / attention / low-stock / salt-low problem flags
+├── household_stats.py the household snapshot behind the sensors (household plans only)
+├── entity.py          shared device info, stats-driven entities, per-person / per-softener entity groups
 ├── websocket_api.py   taskdragon/* commands (each with an access guard) + per-user taskdragon/subscribe
 ├── diagnostics.py     redacted diagnostics download
 ├── services.py        taskdragon.* services
