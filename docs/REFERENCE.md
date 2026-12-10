@@ -61,6 +61,7 @@ automation:
 | `taskdragon_maintenance_completed` | `uid` (the task id), `name`, `object`, `code`, `method` (`manual`, `nfc`, `qr`, `todo`, `service`, `auto_recovery`), `person`, `user_name`, `next_due`, `plan_id` |
 | `taskdragon_barcode_action` | `barcode`, `target_type` (`pantry_item` or `maintenance_part`), `target_id`, `name`, `action` (`use_one`, `restock_qty`, `set_pantry_status`), `quantity` or `status`, `user_id` |
 | `taskdragon_price_alert` | `kind` (`target`, `all_time_low` or `protection`), `item_id`, `plan_id`, `title`, `price`, `retailer`, `url`, `target_price`, `paid_price`, `savings`, `days_left` (for secret gifts everything but the ids and `kind` is `null` and `secret` is `true`) |
+| `taskdragon_store_arrival` | `person`, `zone`, `zone_name`, `plan_ids`, `items` (how many things are left to get); private lists are left out, and it isn't fired when only private lists match |
 | `taskdragon_updated` | `plan_ids` |
 
 For private lists, the name fields are `null` and `private` is `true`. For example, to notify the assignee when a "next time I'm home" task wakes up, trigger on `taskdragon_task_unsnoozed`.
@@ -86,6 +87,7 @@ Besides one `todo.*` entity per household plan, TaskDragon adds these entities t
 | `sensor.taskdragon_maintenance_overdue` | overdue maintenance tasks | `triggered`, `tasks` (overdue and triggered, worst first) |
 | `sensor.taskdragon_maintenance_due_soon` | maintenance tasks due soon | `tasks` |
 | `sensor.taskdragon_pantry_low_stock` | pantry items marked low or out | `low`, `out`, `items` |
+| `sensor.taskdragon_pantry_use_soon` | pantry items whose use-by date is at most three days off or has passed (not those marked out) | `past_use_by`, `items` (name, use_by, days_left, plan; soonest first) |
 | `sensor.taskdragon_<softener>_salt_level` | one per water softener: estimated salt level, % | `level`, `label`, `below_warning`, `confidence` |
 | `sensor.taskdragon_<softener>_salt_days_left` | days until the salt runs out at recent water use | `days_until_refill` (until the warning level), `daily_use`, `unit`, `confidence` |
 | `binary_sensor.taskdragon_tasks_overdue` | on while any household task is overdue (problem) | |
@@ -107,7 +109,11 @@ actions:
     data: { color_name: orange }
 ```
 
-**Phone reminders** (the task editor's *Phone reminder*) call `notify.<service>` with `title` (the task), `message` (*Due today* or *Due at 14:30*, the repeat and the list) and companion-app `data`: `tag: taskdragon-task-<uid>` (a newer reminder replaces an older one), `url` / `clickAction` (`/taskdragon?task=<uid>`, which opens the task) and two `actions`, `TASKDRAGON_DONE_<uid>` and `TASKDRAGON_SNOOZE_<uid>`. TaskDragon listens for `mobile_app_notification_action` and completes or snoozes the task (60 minutes) as the user whose phone sent it, provided that user can see the task's list. The phone list comes from `mobile_app` config entries whose `notify.mobile_app_<device>` service exists. For maintenance, a task's **Phone notification** (a phone, `assigned`, or for administrators any `notify.*` service) gets its Due soon / Overdue / Triggered notifications; tasks without one use the `notify.*` service in the plan's **Settings** (administrators). Or build your own automation on `taskdragon_maintenance_due`.
+**Phone reminders** (the task editor's *Phone reminder*) call `notify.<service>` with `title` (the task), `message` (*Due today* or *Due at 14:30*, the repeat and the list) and companion-app `data`: `tag: taskdragon-task-<uid>` (a newer reminder replaces an older one), `url` / `clickAction` (`/taskdragon?task=<uid>`, which opens the task) and two `actions`, `TASKDRAGON_DONE_<uid>` and `TASKDRAGON_SNOOZE_<uid>`. TaskDragon listens for `mobile_app_notification_action` and completes or snoozes the task (60 minutes) as the user whose phone sent it, provided that user can see the task's list. On Android the `data` also has `channel`, `importance` and `priority` (its own high-importance channel) and `confirmation: true`; without a `mobile_app_notification_received` event from that phone, the reminder is sent again after 2 and 10 minutes with `alert_once`, and a warning is logged after 15. The phone list comes from `mobile_app` config entries whose `notify.mobile_app_<device>` service exists. For maintenance, a task's **Phone notification** (a phone, `assigned`, or for administrators any `notify.*` service) gets its Due soon / Overdue / Triggered notifications; tasks without one use the `notify.*` service in the plan's **Settings** (administrators). Or build your own automation on `taskdragon_maintenance_due`.
+
+**Store reminders** (a shopping list's *Store*, stored as `zone_entity_id` in the list's settings) go out when a household member is added to that zone's `persons` attribute, to the companion-app phones of that person. Nothing is sent while Home Assistant is starting. The `data` has `tag: taskdragon-store-<zone>` (a newer reminder replaces an older one), `url` / `clickAction` (`/taskdragon?plan=<plan_id>`, which opens the list) and one action, `TASKDRAGON_STORE_MUTE_<zone>`, which keeps that zone quiet until midnight for whoever tapped it. Otherwise a person is reminded about a zone at most every two hours.
+
+**Use-by reminders** (a pantry's `use_by_target`, which is `assigned` for everyone or a `notify.*` service, and `use_by_time`, in its settings) go out once a day at that time, when an item has exactly three days left or none. The `data` has `tag: taskdragon-useby-<plan_id>` and `url` / `clickAction` (`/taskdragon?plan=<plan_id>`).
 
 ## Privacy & security
 
@@ -155,6 +161,8 @@ custom_components/taskdragon/
 ├── dependencies.py    blocking-dependency resolution and cycle detection
 ├── recurrence.py      RRULE and rolling recurrence
 ├── reminders.py       phone reminders: when one is due, its text and its Done / Snooze buttons
+├── store_nudges.py    store reminders: who arrived, quiet times and the notification
+├── use_by.py          pantry use-by dates: what to use up soon and the daily reminder
 ├── shift_balance.py   PRN / shift-aware assignment
 ├── snooze.py          context-snooze rule evaluation
 ├── maintenance.py     intervals, seasons, trigger state machines, status, Weibull/EWA learning,
@@ -182,7 +190,7 @@ custom_components/taskdragon/
     └── vendor/            ZXing barcode reader (Apache-2.0), loaded only where the browser has no BarcodeDetector
 ```
 
-The modules that hold the logic (`planner`, `database`, `units`, `dependencies`, `recurrence`, `shift_balance`, `snooze`, `kitchen`, `brain_dump`, `maintenance`, `maintenance_manager`, `qr`, `pdf`, `recipes`, `recipe_browser`, `barcodes`, `barcode_manager`, `backup_manager`, `migration`, `hoard`, `price_tracker`, `reminders`) don't import Home Assistant, which is why most of the behaviour can be unit-tested without it.
+The modules that hold the logic (`planner`, `database`, `units`, `dependencies`, `recurrence`, `shift_balance`, `snooze`, `kitchen`, `brain_dump`, `maintenance`, `maintenance_manager`, `qr`, `pdf`, `recipes`, `recipe_browser`, `barcodes`, `barcode_manager`, `backup_manager`, `migration`, `hoard`, `price_tracker`, `reminders`, `store_nudges`, `use_by`) don't import Home Assistant, which is why most of the behaviour can be unit-tested without it.
 
 The database file and the `taskdragon_docs` folder are included in Home Assistant backups because they live in `.storage`, and so are the portable snapshots in `backups/taskdragon/`. Deleting the integration leaves them all in place.
 

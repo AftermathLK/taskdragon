@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.core import Context, Event, HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 
-from .const import DOCS_DIRNAME, EVENT_MAINT_DUE
+from .const import ANDROID_ALERT, DOCS_DIRNAME, EVENT_MAINT_DUE
 from .maintenance_manager import MaintenanceManager
 from .planner import Actor
 
@@ -156,7 +156,7 @@ class MaintenanceRuntime:
             await self.hass.services.async_call(
                 domain,
                 name,
-                {"title": "TaskDragon maintenance", "message": message, "data": {"url": link, "clickAction": link, "tag": f"taskdragon-{transition.get('task_id') or transition.get('object_id')}"}},
+                {"title": "TaskDragon maintenance", "message": message, "data": {**ANDROID_ALERT, "url": link, "clickAction": link, "tag": f"taskdragon-{transition.get('task_id') or transition.get('object_id')}"}},
                 blocking=False,
             )
         except Exception as err:  # noqa: BLE001 - a missing notify service must not break the tick

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
@@ -80,8 +80,13 @@ async def _tick(hass: HomeAssistant, freezer, minutes: int) -> None:
     await hass.async_block_till_done(wait_background_tasks=True)
 
 
+def _tomorrow() -> datetime:
+    """Tomorrow morning, clear of midnight. Always ahead of the real clock: timers don't run when time goes backwards."""
+    return (dt_util.utcnow() + timedelta(days=1)).replace(hour=16, minute=0, second=0, microsecond=0)
+
+
 async def test_reminders_reach_the_right_phone_with_buttons(hass: HomeAssistant, entry, clients, phones, hass_admin_user, hass_read_only_user, freezer) -> None:
-    freezer.move_to("2026-11-02T16:00:00+00:00")
+    freezer.move_to(_tomorrow())
     admin, member = clients
     board = await admin.ok({"type": "taskdragon/get_board"})
     targets = {t["id"]: t for t in board["notify_targets"]}
@@ -131,7 +136,7 @@ async def test_reminders_reach_the_right_phone_with_buttons(hass: HomeAssistant,
 
 
 async def test_unassigned_private_reminders_stay_with_the_owner(hass: HomeAssistant, entry, clients, phones, freezer) -> None:
-    freezer.move_to("2026-11-02T16:00:00+00:00")
+    freezer.move_to(_tomorrow())
     admin, _member = clients
     board = await admin.ok({"type": "taskdragon/get_board"})
     chores = next(p for p in board["plans"] if p["name"] == "Daily Chores")
@@ -145,6 +150,53 @@ async def test_unassigned_private_reminders_stay_with_the_owner(hass: HomeAssist
     assert sorted(m["title"] for m in phones["alex"]) == ["Anyone: trash", "Order cake"]
     assert [m["title"] for m in phones["sam"]] == ["Anyone: trash"], "an unassigned task goes to the household, a private one only to its owner"
     assert [m["title"] for m in phones["telegram"]] == ["Group chat"]
+
+
+async def test_an_unconfirmed_reminder_is_sent_again(hass: HomeAssistant, entry, clients, phones, hass_admin_user, hass_read_only_user, freezer, caplog) -> None:
+    freezer.move_to(_tomorrow())
+    # Alex's phone is an Android and can confirm; Sam's iPhone can't.
+    for config_entry in hass.config_entries.async_entries("mobile_app"):
+        maker = "Apple" if "iPhone" in config_entry.title else "Google"
+        hass.config_entries.async_update_entry(config_entry, data={**config_entry.data, "manufacturer": maker})
+    admin, _member = clients
+    board = await admin.ok({"type": "taskdragon/get_board"})
+    chores = next(p for p in board["plans"] if p["name"] == "Daily Chores")
+    today = dt_util.now().date().isoformat()
+
+    async def remind(summary: str) -> str:
+        at = (dt_util.now() + timedelta(minutes=2)).strftime("%H:%M")
+        task = await admin.ok({"type": "taskdragon/save_task", "task": {"plan_id": chores["id"], "summary": summary, "due_date": today, "remind_target": "assigned", "remind_time": at}})
+        return task["uid"]
+
+    def confirm(uid: str, user) -> None:
+        hass.bus.async_fire("mobile_app_notification_received", {"tag": f"taskdragon-task-{uid}", "confirmation": "true"}, context=Context(user_id=user.id))
+
+    def sent(person: str, summary: str) -> list[dict]:
+        return [m["data"] for m in phones[person] if m["title"] == summary]
+
+    lost, landed, done = await remind("Lost"), await remind("Landed"), await remind("Done")
+    await _tick(hass, freezer, 2)
+    assert len(phones["alex"]) == len(phones["sam"]) == 3
+    assert all(m["data"]["confirmation"] is True for m in phones["alex"]) and not any("confirmation" in m["data"] for m in phones["sam"])
+    confirm(lost, hass_read_only_user)  # someone else's phone
+    confirm(landed, hass_admin_user)
+    hass.bus.async_fire("mobile_app_notification_action", {"action": f"TASKDRAGON_DONE_{done}"}, context=Context(user_id=hass_admin_user.id))
+    await hass.async_block_till_done()
+
+    await _tick(hass, freezer, 1)
+    assert len(phones["alex"]) == 3, "too soon to worry"
+    await _tick(hass, freezer, 2)
+    again = sent("alex", "Lost")
+    assert len(again) == 2 and again[1] == {**again[0], "alert_once": True}, "same tag, so it replaces the first without a sound"
+    assert len(sent("alex", "Landed")) == 1 and len(sent("alex", "Done")) == 1
+    await _tick(hass, freezer, 8)
+    await _tick(hass, freezer, 1)
+    assert len(sent("alex", "Lost")) == 3, "a second and last retry"
+    assert "never confirmed" not in caplog.text
+    await _tick(hass, freezer, 5)
+    await _tick(hass, freezer, 30)
+    assert len(sent("alex", "Lost")) == 3 and len(phones["alex"]) == 5 and len(phones["sam"]) == 3
+    assert caplog.text.count("never confirmed receiving it") == 1 and entry.runtime_data._unconfirmed == {}
 
 
 async def test_maintenance_task_notifies_its_own_phone(hass: HomeAssistant, entry, clients, phones) -> None:

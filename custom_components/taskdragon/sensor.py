@@ -81,6 +81,14 @@ HOUSEHOLD_SENSORS: tuple[TaskDragonSensorDescription, ...] = (
         value_fn=lambda s: s["pantry"]["low"] + s["pantry"]["out"],
         attrs_fn=lambda s: {"low": s["pantry"]["low"], "out": s["pantry"]["out"], "items": s["pantry"]["items"]},
     ),
+    TaskDragonSensorDescription(
+        key="pantry_use_soon",
+        name="Pantry use soon",
+        icon="mdi:food-apple-outline",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda s: s["pantry"]["use_soon"],
+        attrs_fn=lambda s: {"past_use_by": s["pantry"]["past_use_by"], "items": s["pantry"]["use_soon_items"]},
+    ),
 )
 
 

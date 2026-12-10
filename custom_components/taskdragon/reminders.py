@@ -4,8 +4,14 @@ A task with ``remind_target`` set is announced once per occurrence, on its due
 date: at ``remind_time`` if one is set, otherwise at the task's due time, or
 otherwise at a time that suits its time-of-day bucket (morning 08:00,
 afternoon 13:00, evening 18:00, anytime 09:00). ``reminded_for`` records the
-due date that was announced, so a repeating task is announced again once it
-rolls over to its next date.
+date that was announced, so a repeating task is announced again once it rolls
+over to its next date. A calendar-repeating task nobody ticked off keeps its old
+due date, so it is announced again each day its schedule comes round
+(:func:`occurrence_date`) instead of going quiet until someone finishes it.
+
+Home Assistant only logs a push it couldn't deliver, so phones that can confirm
+a notification are asked to, and one that doesn't is sent it again
+(:data:`RETRY_AFTER`).
 
 Targets are ``assigned`` (the phones of whoever the task is assigned to, or of
 the whole household when nobody is) or a single ``notify.*`` service. The
@@ -19,10 +25,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from datetime import datetime, time, timedelta, tzinfo
+from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any
 
-from .const import BUCKET_ANYTIME
+from . import recurrence
+from .const import ANDROID_ALERT, BUCKET_ANYTIME, RECURRENCE_CALENDAR
 from .timeutil import parse_date, parse_datetime
 
 REMIND_ASSIGNED = "assigned"
@@ -36,6 +43,10 @@ BUCKET_TIMES = {"morning": time(8), "afternoon": time(13), "evening": time(18), 
 ACTION_DONE = "TASKDRAGON_DONE_"
 ACTION_SNOOZE = "TASKDRAGON_SNOOZE_"
 SNOOZE_MINUTES = 60
+# A reminder the phone hasn't confirmed is sent again this long after it first went out.
+RETRY_AFTER = (timedelta(minutes=2), timedelta(minutes=10))
+GIVE_UP_AFTER = timedelta(minutes=15)
+TAG_PREFIX = "taskdragon-task-"
 
 WAIT = "wait"  # not yet time
 SEND = "send"  # time to send
@@ -81,20 +92,34 @@ def reminder_clock(task: Mapping[str, Any], tz: tzinfo) -> time:
     return BUCKET_TIMES.get(task.get("time_of_day_bucket") or BUCKET_ANYTIME, BUCKET_TIMES[BUCKET_ANYTIME])
 
 
-def reminder_moment(task: Mapping[str, Any], tz: tzinfo) -> datetime | None:
-    """When the reminder for the task's current occurrence is due, or ``None`` without a due date."""
+def occurrence_date(task: Mapping[str, Any], today: date) -> date | None:
+    """The date of the occurrence to remind about, or ``None`` without a due date.
+
+    That's the due date, except for a calendar-repeating task left unfinished past it:
+    then it's the last day its schedule came round.
+    """
     due = parse_date(task.get("due_date"))
-    if due is None:
+    if due is None or due >= today or task.get("recurrence_mode") != RECURRENCE_CALENDAR or not task.get("recurrence_rule"):
+        return due
+    anchor = parse_date((task.get("extra") or {}).get("recurrence_anchor")) or due
+    try:
+        return recurrence.latest_calendar_occurrence(task["recurrence_rule"], anchor, due, today) or due
+    except ValueError:
+        return due
+
+
+def reminder_moment(task: Mapping[str, Any], tz: tzinfo, today: date | None = None) -> datetime | None:
+    """When the reminder for the task's occurrence on its due date (or as of ``today``) is due, or ``None`` without one."""
+    occurrence = occurrence_date(task, today) if today else parse_date(task.get("due_date"))
+    if occurrence is None:
         return None
-    return datetime.combine(due, reminder_clock(task, tz), tzinfo=tz)
+    return datetime.combine(occurrence, reminder_clock(task, tz), tzinfo=tz)
 
 
 def reminder_state(task: Mapping[str, Any], now: datetime, tz: tzinfo) -> str:
     """What to do about a task's reminder right now: :data:`WAIT`, :data:`SEND`, :data:`STALE` or :data:`NONE`."""
-    if not task.get("remind_target") or task.get("reminded_for") == task.get("due_date"):
-        return NONE
-    moment = reminder_moment(task, tz)
-    if moment is None:
+    moment = reminder_moment(task, tz, now.astimezone(tz).date())
+    if not task.get("remind_target") or moment is None or task.get("reminded_for") == moment.date().isoformat():
         return NONE
     if now < moment:
         return WAIT
@@ -103,7 +128,7 @@ def reminder_state(task: Mapping[str, Any], now: datetime, tz: tzinfo) -> str:
 
 def already_past(task: Mapping[str, Any], now: datetime, tz: tzinfo) -> bool:
     """Whether the current occurrence's reminder time has gone by (a new or changed reminder skips it)."""
-    moment = reminder_moment(task, tz)
+    moment = reminder_moment(task, tz, now.astimezone(tz).date())
     return moment is not None and moment <= now
 
 
@@ -126,7 +151,8 @@ def reminder_text(task: Mapping[str, Any], plan_name: str | None, tz: tzinfo) ->
 def notification_data(uid: str, link: str) -> dict[str, Any]:
     """Companion-app extras: tap to open TaskDragon, replace an older reminder for the same task, two buttons."""
     return {
-        "tag": f"taskdragon-task-{uid}",
+        **ANDROID_ALERT,
+        "tag": f"{TAG_PREFIX}{uid}",
         "group": "taskdragon",
         "url": link,
         "clickAction": link,
@@ -135,6 +161,13 @@ def notification_data(uid: str, link: str) -> dict[str, Any]:
             {"action": f"{ACTION_SNOOZE}{uid}", "title": f"Snooze {SNOOZE_MINUTES} min"},
         ],
     }
+
+
+def confirmed_uid(event_data: Mapping[str, Any]) -> str | None:
+    """The task whose reminder a phone says it received, or ``None`` for someone else's notification."""
+    tag = str(event_data.get("tag") or "")
+    uid = tag[len(TAG_PREFIX):] if tag.startswith(TAG_PREFIX) else ""
+    return uid if _UID_RE.match(uid) else None
 
 
 def parse_action(action: Any) -> tuple[str, str] | None:

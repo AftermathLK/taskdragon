@@ -33,6 +33,7 @@ ORZO = {
 class FakeClient:
     def __init__(self) -> None:
         self.list_calls = 0
+        self.searches: list[str] = []
         self.image_calls = 0
         self.planned: list[tuple[date, str, str]] = []
         self.recipes = {ORZO["slug"]: ORZO}
@@ -40,7 +41,10 @@ class FakeClient:
     def recipe_url(self, slug):
         return f"http://mealie.local/g/home/r/{slug}"
 
-    async def async_list_recipes(self):
+    async def async_list_recipes(self, search=None):
+        if search is not None:
+            self.searches.append(search)
+            return [{"slug": "chicken-sausage-orzo"}, {"slug": ""}, {"name": "broken"}]
         self.list_calls += 1
         return [
             {"id": ORZO["id"], "slug": ORZO["slug"], "name": ORZO["name"], "recipeCategory": [{"name": "Chicken"}], "tags": [{"name": "Weeknight"}], "image": "k1"},
@@ -106,6 +110,15 @@ async def test_recipe_list_is_cached_with_catalog_and_counts(setup) -> None:
     assert client.list_calls == 2  # expired
     await browser.recipes(refresh=True)
     assert client.list_calls == 3
+
+
+async def test_finding_recipes_that_use_something(setup) -> None:
+    browser, client, holder, _changed, _tick = setup
+    assert await browser.find("baby spinach") == ["chicken-sausage-orzo"] and client.searches == ["baby spinach"]
+    assert client.list_calls == 0, "the cached list is left alone"
+    holder["client"] = None
+    with pytest.raises(PlannerError):
+        await browser.find("milk")
 
 
 async def test_settings_are_cleaned_and_persisted(setup) -> None:

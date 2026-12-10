@@ -99,6 +99,14 @@ class RecipeBrowser:
             assert self._cache is not None
             return {**self._cache, "settings": await self.settings()}
 
+    async def find(self, query: str) -> list[str]:
+        """The slugs of recipes Mealie finds for some words.
+
+        Unlike the recipe list the card filters, Mealie's search also looks through the ingredients.
+        """
+        raw = await self._client().async_list_recipes(search=query)
+        return [str(r["slug"]) for r in raw if r.get("slug")]
+
     async def image(self, recipe_id: str, size: str = "min") -> tuple[bytes, str]:
         if size not in IMAGE_VARIANTS:
             raise PlannerError("invalid", "Unknown image size")

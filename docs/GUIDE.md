@@ -22,18 +22,18 @@ The card's options (view mode, single plan, title…) are listed in the [README]
 
 
 Everyday tips:
-- **Quick List**: type in the top bar and press Enter. Start with a section name to file it there ("Calls: dentist" lands in "Calls to Make"), or use the section picker or the "+ Add task" field inside a section. Section headers collapse (remembered per user, on every device), and the pencil, arrow and trash buttons rename, reorder and delete a section; deleting one moves its tasks to the inbox, with undo.
+- **Quick List**: type in the top bar and press Enter. Start with a section name to file it there ("Calls: dentist" lands in "Calls to Make"), or use the section picker or the **Add task** line inside a section. Section headers collapse (remembered per user, on every device), and a section's ⋮ menu renames, moves or deletes it; deleting one moves its tasks to the inbox, with undo.
 - **Promote**: the ➜ button on a quick-list item moves it into any plan (shopping items get an aisle, packing items go to the next trip), or **Repeat it…** opens the editor with a weekly schedule pre-filled so it becomes a recurring chore.
 - **Categories**: the dropdown in the header (it shows the current category and how many items are open) lists every category with its count. At the bottom, **New category / plan** creates one and **Show / hide categories** hides, shows and reorders them for you only, and lists archived categories so you can restore them.
 - **Trips**: "New trip" asks for a name and dates and pre-fills every repeatable item. Tap the big box to pack (it's crossed out instantly), tap ↻ to switch an item between *repeatable* and *one-off* (that applies to the item on every trip), and type "Tech: headlamp" to add into a group. Trips become active on their start date; archive them when you're home.
-- Tap a task to expand its notes and checklist. Tap the pencil icon for the full editor (recurrence, assignees, dependencies and history).
-- **Groceries**: the **Shopping list | Browse Mealie Recipes | Pantry & Excluded Spices** bar at the top switches between the list, the recipe browser and the import settings (described under Mealie below). Tapping **Mealie ✓** in the header jumps straight to the recipes.
+- Tap a task to expand its notes and checklist. Tap the pencil icon for the full editor (recurrence, assignees, dependencies and history). **Move** and **Snooze** appear when you point at a task with a mouse, or when you tap it open on a phone.
+- **Groceries**: the **Shopping list | Browse Mealie Recipes | Pantry & Excluded Spices** bar at the top switches between the list, the recipe browser and the import settings (described under Mealie below). **⋮ → Browse recipes** jumps straight to the recipes; a **⚠** in the header means Mealie can't be reached.
 - **Maintenance**: the blue object name opens the object (tasks, documents, parts, full history); the bold task name opens the task (KPIs, timeline, triggers, recommendation, activity). ✔ **Complete** on a row logs it right away with undo; the task page's Complete asks for cost, duration, parts, feedback and a photo.
-- Drag the ⋮ handle to reorder, or to move between Morning/Afternoon/Evening, Kanban columns, aisles, quick-list sections, trips and packing groups, or between people in the family view (dropping on a person's column reassigns the task).
+- Drag a task's dotted handle to reorder, or to move between Morning/Afternoon/Evening, Kanban columns, aisles, quick-list sections, trips and packing groups, or between people in the family view (dropping on a person's column reassigns the task).
 - Every completion and delete shows a 5-second **Undo**.
 - **Swipe** (on a phone or tablet): swipe a task right to tick it off or un-tick it, and left to clear it away. Short swipes spring back. A repeating task asks before it's deleted, because that deletes the whole series. With a mouse, finished one-off tasks have a **Clear** button (ⓧ) instead; **Clear N completed** at the bottom of a quick list clears them all.
 - **Search** is the magnifier in the header. It filters the current view as you type, and Escape (or the magnifier again) clears and closes it.
-- The ⋮ menu has bulk edit, category settings (sharing, and for administrators routing roles and which Mealie list a shopping plan syncs with), new categories and **Settings & backups** (keep-awake default for this device, the Open Food Facts switch, and backup / restore).
+- The ⋮ menu has bulk edit, category settings (sharing, and for administrators routing roles and which Mealie list a shopping plan syncs with), new categories, **Browse recipes** (with Mealie) and **Settings & backups** (keep-awake default for this device, the Open Food Facts switch, and backup / restore).
 - The **barcode** button in the header scans any barcode and sends you to the pantry item or part it belongs to (see Barcode scanning below).
 - The mic uses the browser's speech recognition where it's available (Chrome and Android). On iOS, use the keyboard's dictation button or the [voice automation](REFERENCE.md#voice-brain-dump-through-assist).
 
@@ -54,9 +54,25 @@ Completed recurring tasks stay checked until the rollover hour, then re-open, an
 - **Whoever it's assigned to** goes to the phones of the people the task is assigned to, or to the whole household's phones when nobody is. An unassigned task in a private list only goes to the people the list is shared with. A phone belongs to the person linked to the user who signed in to the companion app, and to anyone who uses one of its device trackers.
 - A **specific phone or tablet** comes from the companion apps that have notifications turned on. Administrators can also pick any other `notify.*` service, like a Telegram or Pushover service.
 - **At** is the time on the due date. Leave it empty to use the due time, or the time of day (Morning 08:00, Afternoon 13:00, Evening 18:00, Anytime 09:00). A task needs a due date or a repeat for reminders.
-- A repeating task is reminded once for each occurrence. Completing it early skips that day's reminder. If you set or move a reminder to a time that has already passed today, it starts with the next occurrence.
+- A repeating task is reminded once for each occurrence, also when the one before was never ticked off. (One that repeats *after completion* waits until it's done, and so is reminded once.) Completing it early skips that day's reminder. If you set or move a reminder to a time that has already passed today, it starts with the next occurrence.
 - The notification has **Done** and **Snooze 60 min** buttons, which act as whoever owns the phone (and do nothing on a list that person can't see). After a snooze, the reminder comes back when the task wakes up. Tapping the notification opens the task in TaskDragon.
 - If Home Assistant was off at reminder time, the reminder still goes out when it starts, unless it's more than six hours late.
+- An Android phone confirms that it got the reminder. If it doesn't, the reminder is sent again after 2 and 10 minutes, without making a second sound if the first did arrive. iPhones can't confirm, so theirs go out once.
+- On Android, TaskDragon's notifications have their own channel, *TaskDragon reminders*. Change its sound or priority in the phone's settings, under the Home Assistant app's notifications.
+
+### Store reminders
+
+A shopping list can remind you what's on it when you arrive at the store:
+
+1. In Home Assistant, add the store as a zone (**Settings → Areas, labels & zones**). A radius of 100 to 200 meters usually works well.
+2. In TaskDragon, open the list and go to **⋮ → Category settings**, then choose the zone under **Store**.
+
+When a household member enters that zone, what's still open on the list goes to the phones of that person only. Tapping the notification opens the list.
+
+- It relies on the companion app sharing that person's location, so it arrives when Home Assistant notices they're there, which can take a few minutes.
+- Each person gets at most one reminder per store every two hours, so a drifting GPS position doesn't repeat it. **Not today** on the notification keeps that store quiet for that person until midnight.
+- Several lists can use the same store: they share one notification. One list can have one store.
+- A private list only reminds the people it's shared with.
 
 ## Home maintenance & assets
 
@@ -119,6 +135,10 @@ Upgrading from 1.1 moves the old maintenance list into a "General" object. Rolli
   - **Review** opens the ingredient list with seasonings and in-stock pantry items unchecked. Tick anything you're out of, untick what you have, and add.
   - **Plan meal** picks a day (the next week as one-tap chips, or any date) and a meal, puts the recipe on Mealie's meal plan and optionally adds its ingredients too. Prep and cook tasks for that meal appear after the next sync, which starts right away.
 - **Pantry & Excluded Spices**: the seasoning filter is on by default. It ignores the household's list of seasonings and staples (salt, black pepper, garlic powder, paprika, cumin, oregano, olive oil, water, cooking spray…), which you can add to, prune or reset, plus any Mealie food labelled as a spice or seasoning. Matching ignores amounts and words like *ground*, *dried*, *freshly* or *to taste*, so "1 tsp freshly ground black pepper, to taste" counts as black pepper, while "coconut water" and "bell pepper" are still bought. Anything your pantry has **in stock** is skipped too (a pantry "Flour" covers "all-purpose flour"); the same drawer lists your pantry staples with a checkbox each to mark what's in the house right now.
+- **Use-by dates**: open a pantry item (the pencil) and set **Use by**. From three days before that date the item is listed under **Use soon** at the top of the pantry until it's marked Out or restocked.
+  - **Find recipes** on such an item opens the recipe browser with the recipes that use it, going by their names and their ingredients. It needs Mealie.
+  - Restocking the item clears its date, since that was for the old one. If it's still in stock and the date hasn't passed, marking it In stock again leaves the date alone.
+  - For a reminder, go to the pantry's **⋮ → Category settings** and pick a phone, or everyone's, under **Use-by reminders**, and a time. It's one notification a day at most, listing everything to use up soon, and only goes out on a day when something has three days left or is at its last day.
 - **Pantry batches**: link a pantry item to a Mealie recipe slug and press **Load ingredients from Mealie**. When the item goes Low or Out, TaskDragon either pushes the raw ingredients to the shopping list or creates a "Make a new batch of …" chore with the recipe link and ingredient list, depending on the item's setting (or it asks each time).
 - **Cooking view**: tap a recipe's photo or name in the browser, the **Cook view** badge on a meal-plan prep/cook task or recipe grocery item, or a pantry batch's recipe chip:
   - **Keep screen on while viewing** holds a screen wake lock while the recipe is open. Phones drop it when you switch apps; TaskDragon takes it again when the recipe is back on screen, and releases it when you untick the box or close the recipe. Settings has a per-device switch to turn it on whenever a recipe opens. Where the browser can't keep the screen on, a small badge says so.
@@ -212,7 +232,7 @@ On **Want to Buy** items over the cooldown amount ($100 by default), **7-day imp
 - The camera opens full screen with a framing guide, a **flashlight** button (on cameras that support torch mode) and a **switch camera** button. It reads UPC-A, UPC-E, EAN-13, EAN-8, Code-128, Code-39 and QR codes with the browser's built-in `BarcodeDetector` where there is one (Android). Elsewhere (iPhone, the iOS Companion app, desktop browsers) it uses a bundled copy of [ZXing](https://github.com/zxing-js/library), served by Home Assistant and loaded only when needed, so it works without internet access. The phone vibrates on a read, and the camera turns off the moment a code is read or the scanner closes (or the app goes to the background). You can always type the number instead.
 - The camera needs Home Assistant over **HTTPS** or the Companion app; browsers block it on plain `http://`.
 - **Parts**: a sheet shows the part, current stock and its object. **−1 Use part** takes one (or the barcode's default quantity) out of stock, which puts it on the shopping list when it reaches the reorder threshold. **Restock** offers +1 / +2 / +4 / +6 or any number, logs a purchase, and if the restock item was waiting on the shopping list, checks it off without adding the stock twice. Both have Undo and appear in the object's history as *(scanned)*.
-- **Pantry**: scanning a staple marks it **In Stock** right away: *"Marked Kosher salt as In Stock — Mealie recipe imports will skip it"*, with **Mark low**, **Out + add to list** and Undo on the message.
+- **Pantry**: scanning a staple marks it **In Stock** right away: *"Marked Kosher salt as In Stock — Mealie recipe imports will skip it"*, with **Use-by date**, **Mark low**, **Out + add to list** and Undo on the message.
 - **New barcodes** open **Link barcode**: Open Food Facts suggests the product, the closest existing item or part is pre-selected, and you can search the list, or create a new pantry item or part (name, object, stock, reorder point) on the spot. Several barcodes can point at the same item, so two brands of 40 lb salt or two filter makers count against one part. A part whose MPN/GTIN field already holds the code counts as linked. **Unlink this barcode** is on the part sheet.
 - Retail codes are stored in one canonical form (UPC-A as 13-digit GTIN, UPC-E expanded), so a code saved from one phone matches a scan from another, or the number typed by hand.
 

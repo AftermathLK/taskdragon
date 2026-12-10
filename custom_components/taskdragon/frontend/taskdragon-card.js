@@ -14,7 +14,7 @@
  * inject markup or script into the dashboard.
  */
 
-const TD_VERSION = "1.6.0";
+const TD_VERSION = "1.6.4";
 
 /* The TaskDragon emblem (an ouroboros dragon) as a Home Assistant icon set, so
  * `taskdragon:dragon` works in the sidebar, in <ha-icon> and in this card. */
@@ -27,6 +27,8 @@ if (!window.customIcons.taskdragon) {
   };
 }
 
+/** A pantry item counts as "use soon" from this many days before its use-by date (see use_by.py). */
+const USE_SOON_DAYS = 3;
 const AISLES = ["Produce", "Meat", "Dairy", "Spices/Pantry", "Hardware", "Other"];
 const BUCKETS = [
   ["morning", "Morning", "mdi:weather-sunset-up"],
@@ -428,28 +430,44 @@ function money(amount, currency) {
 const MAINT_STYLES = `
 .maint { display: flex; flex-direction: column; gap: 10px; }
 .msummary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
-.mtile { background: var(--td-surface); border: 1px solid var(--td-divider); border-radius: var(--td-radius); padding: 10px 12px; text-align: left; display: flex; flex-direction: column; gap: 2px; min-height: 64px; }
-.mtile .n { font-size: 1.6rem; font-weight: 700; line-height: 1.1; }
-.mtile .l { font-size: .72rem; text-transform: uppercase; letter-spacing: .06em; color: var(--td-muted); font-weight: 600; }
+.mtile { background: var(--td-container); border: none; border-radius: var(--td-radius); padding: 10px 14px; text-align: left; display: flex; flex-direction: column; gap: 2px; min-height: 64px; }
+.mtile .n { font-size: 1.6rem; font-weight: 500; line-height: 1.1; }
+.mtile .l { font-size: .8rem; color: var(--td-muted); font-weight: 500; }
 .mtile.over .n { color: var(--td-danger); }
 .mtile.soon .n { color: var(--td-warn); }
 .mtile.trig .n { color: #f4511e; }
-.mtile.on { border-color: var(--td-accent); box-shadow: inset 0 0 0 1px var(--td-accent); }
-@media (max-width: 560px) { .msummary { grid-template-columns: repeat(3, minmax(0, 1fr)); } .mtile .n { font-size: 1.25rem; } }
+.mtile.on { background: var(--td-tonal); }
+@media (max-width: 560px) {
+  .msummary { gap: 4px; }
+  .mtile { padding: 8px 2px; text-align: center; min-height: 56px; border-radius: var(--td-radius-md); }
+  .mtile .n { font-size: 1.25rem; }
+  .mtile .l { font-size: .72rem; }
+}
 .msubnav { display: flex; align-items: center; gap: 2px; border-bottom: 1px solid var(--td-divider); flex-wrap: wrap; }
 .msubnav .tab { padding: 8px 12px; }
+@media (max-width: 560px) { .msubnav:not(.rshoptabs) .tab { padding: 8px 7px; } .msubnav:not(.rshoptabs) .tab ha-icon { display: none; } }
 .msubnav .grow { flex: 1; }
-.msearch { flex: 1 1 200px; border-radius: 18px; min-height: 36px; }
+.msearch { flex: 1 1 200px; border-radius: 22px; min-height: 40px; }
 .mfilters { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
-.mfilters label { display: flex; flex-direction: column; gap: 2px; font-size: .68rem; color: var(--td-muted); text-transform: uppercase; letter-spacing: .06em; font-weight: 600; }
+.mfilters label { display: flex; flex-direction: column; gap: 3px; font-size: .75rem; color: var(--td-muted); font-weight: 500; }
 .mfilters select { min-height: 34px; padding: 4px 8px; font-size: .85rem; }
 .mfilters .grow { flex: 1; }
+@media (max-width: 560px) {
+  .mfilters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 6px; }
+  .mfilters label, .mfilters select { min-width: 0; width: 100%; }
+  .mfilters label .toggle-group { width: 100%; flex-wrap: nowrap; }
+  .mfilters > .grow { display: none; }
+  .mfilters > .mbtn, .mfilters > .maddmenu .btn { width: 100%; justify-content: center; min-height: 40px; }
+  .mfilters > .maddmenu { grid-column: span 2; }
+}
 .maddmenu { position: relative; }
 .mgroup { margin: 4px 0 8px; }
-.mgroup-head { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; color: var(--td-muted); font-weight: 600; padding: 6px 2px; display: flex; gap: 8px; align-items: center; }
-.mrow { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(120px, 220px) auto; gap: 10px; align-items: center; padding: 10px 8px; border-top: 1px solid var(--td-divider); }
-.mrow:first-child { border-top: none; }
-.mrow:hover { background: var(--td-surface); }
+.mgroup-head { font-size: .875rem; color: var(--td-muted); font-weight: 500; padding: 8px 4px; display: flex; gap: 8px; align-items: center; }
+.mrow { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(120px, 220px) auto; gap: 10px; align-items: center; padding: 12px 14px; border-radius: 4px; background: var(--td-container); }
+.mrow + .mrow { margin-top: 2px; }
+.mrow:first-child, .mgroup-head + .mrow { border-top-left-radius: var(--td-radius); border-top-right-radius: var(--td-radius); }
+.mrow:last-child { border-bottom-left-radius: var(--td-radius); border-bottom-right-radius: var(--td-radius); }
+@media (hover: hover) { .mrow:hover { background: color-mix(in srgb, var(--td-text) 5%, var(--td-container)); } }
 .mrow.sel { grid-template-columns: auto auto minmax(0, 1fr) minmax(120px, 220px) auto; }
 @media (max-width: 720px) {
   .mrow, .mrow.sel { grid-template-columns: auto minmax(0, 1fr); }
@@ -457,7 +475,7 @@ const MAINT_STYLES = `
   .mrow .mrow-actions { justify-content: flex-start; }
 }
 .mrow-status { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; min-width: 92px; }
-.mpill { display: inline-flex; align-items: center; gap: 4px; border-radius: 12px; padding: 2px 9px; font-size: .74rem; font-weight: 700; white-space: nowrap; }
+.mpill { display: inline-flex; align-items: center; gap: 4px; border-radius: var(--td-radius-sm); padding: 2px 8px; font-size: .75rem; font-weight: 500; white-space: nowrap; }
 .mpill ha-icon { --mdc-icon-size: 14px; }
 .mpill.ok { background: color-mix(in srgb, var(--td-ok) 18%, transparent); color: var(--td-ok); }
 .mpill.soon { background: color-mix(in srgb, var(--td-warn) 22%, transparent); color: color-mix(in srgb, var(--td-warn) 75%, var(--td-text)); }
@@ -468,49 +486,50 @@ const MAINT_STYLES = `
 .mrow-titles { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
 .mlink { background: none; border: none; padding: 0; color: var(--td-accent); font-size: .9rem; cursor: pointer; text-align: left; }
 .mlink:hover { text-decoration: underline; }
-.mtitle { background: none; border: none; padding: 0; font-weight: 700; font-size: 1rem; color: var(--td-text); cursor: pointer; text-align: left; }
+.mtitle { background: none; border: none; padding: 0; font-weight: 500; font-size: 1rem; color: var(--td-text); cursor: pointer; text-align: left; }
 .mtitle:hover { text-decoration: underline; }
 .mcode { font-size: .72rem; color: var(--td-muted); font-family: var(--code-font-family, monospace); }
 .mrow-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.mchip { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--td-divider); border-radius: 12px; padding: 1px 8px 1px 4px; font-size: .75rem; color: var(--td-text); background: var(--td-bg); }
+.mchip { display: inline-flex; align-items: center; gap: 4px; border-radius: var(--td-radius-sm); padding: 1px 8px 1px 4px; font-size: .75rem; color: var(--td-text); background: var(--td-surface); }
 .mchip ha-icon { --mdc-icon-size: 14px; color: var(--td-muted); }
 .mchip .avatar.sm { width: 18px; height: 18px; font-size: .55rem; }
 .mcat { font-size: .75rem; color: var(--td-muted); }
 .mrow-progress { display: flex; flex-direction: column; gap: 3px; }
-.mbar { height: 7px; background: var(--td-surface); border-radius: 4px; overflow: hidden; border: 1px solid var(--td-divider); }
+.mbar { height: 6px; background: var(--td-surface); border-radius: 3px; overflow: hidden; }
 .mbar > span { display: block; height: 100%; border-radius: 4px; background: var(--td-ok); transition: width .25s; }
 .mbar.soon > span { background: var(--td-warn); }
 .mbar.over > span { background: var(--td-danger); }
 .mbar.trig > span { background: #f4511e; }
 .mcount { font-size: .8rem; color: var(--td-muted); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mrow-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
-.mbtn { border-radius: 16px; padding: 4px 12px; font-size: .82rem; font-weight: 600; min-height: 32px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.mbtn { border-radius: 17px; padding: 4px 14px; font-size: .85rem; font-weight: 500; min-height: 34px; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .mbtn ha-icon { --mdc-icon-size: 16px; }
-.mbtn.ok { background: var(--td-ok); color: #fff; border: 1px solid var(--td-ok); }
-.mbtn.skip { background: none; color: #ef6c00; border: 1px solid #ef6c00; }
-.mbtn.plain { background: var(--td-surface); color: var(--td-text); border: 1px solid var(--td-divider); }
+.mbtn.ok { background: color-mix(in srgb, var(--td-ok) 24%, var(--td-bg)); color: color-mix(in srgb, var(--td-ok) 45%, var(--td-text)); border: none; }
+.mbtn.skip { background: none; color: var(--td-muted); border: none; }
+.mbtn.skip:hover { background: var(--td-hover); }
+.mbtn.plain { background: var(--td-surface); color: var(--td-text); border: none; }
 .mbtn:disabled { opacity: .45; cursor: not-allowed; }
 .mcrumb { display: flex; align-items: center; gap: 6px; font-size: .85rem; color: var(--td-muted); flex-wrap: wrap; }
 .mcrumb button { background: none; border: none; padding: 2px 0; color: var(--td-accent); font: inherit; cursor: pointer; }
 .mhead { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
 .mhead .grow { flex: 1 1 240px; min-width: 0; }
-.mhead h2 { margin: 0; font-size: 1.35rem; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mhead h2 { margin: 0; font-size: 1.35rem; font-weight: 500; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .mid { font-size: .78rem; font-weight: 600; border: 1px solid var(--td-divider); border-radius: 8px; padding: 1px 7px; color: var(--td-muted); }
 .msub { font-size: .88rem; color: var(--td-muted); display: flex; gap: 10px; flex-wrap: wrap; margin-top: 4px; align-items: center; }
 .mhead-actions { display: flex; gap: 6px; align-items: center; position: relative; }
 .mtabs { display: flex; gap: 2px; border-bottom: 1px solid var(--td-divider); }
 .mkpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
-.mkpi { background: var(--td-surface); border-radius: 10px; padding: 10px 12px; border: 1px solid var(--td-divider); }
-.mkpi .k { font-size: .66rem; text-transform: uppercase; letter-spacing: .07em; color: var(--td-muted); font-weight: 700; }
+.mkpi { background: var(--td-container); border-radius: var(--td-radius); padding: 10px 14px; }
+.mkpi .k { font-size: .75rem; color: var(--td-muted); font-weight: 500; }
 .mkpi .v { font-size: 1.05rem; font-weight: 600; margin-top: 4px; }
-.mkpi .v.big { font-size: 1.7rem; font-weight: 700; }
-.mcallout { border-left: 4px solid var(--td-accent); background: color-mix(in srgb, var(--td-accent) 7%, var(--td-bg)); border-radius: 8px; padding: 10px 12px; font-size: .92rem; display: flex; gap: 10px; align-items: flex-start; flex-wrap: wrap; }
+.mkpi .v.big { font-size: 1.7rem; font-weight: 500; }
+.mcallout { background: var(--td-tonal); border-radius: var(--td-radius-md); padding: 12px 14px; font-size: .92rem; display: flex; gap: 10px; align-items: flex-start; flex-wrap: wrap; }
 .mcallout ha-icon { color: var(--td-accent); }
 .mcallout .grow { flex: 1 1 200px; }
-.mtimeline { background: var(--td-surface); border-radius: 10px; padding: 12px; border: 1px solid var(--td-divider); }
+.mtimeline { background: var(--td-container); border-radius: var(--td-radius); padding: 14px; }
 .mtimeline .ends { display: flex; justify-content: space-between; font-size: .8rem; color: var(--td-muted); margin-bottom: 6px; gap: 10px; }
 .mtimeline .mid-label { text-align: center; font-size: .85rem; margin-top: 6px; font-weight: 600; }
-.mcard { border: 1px solid var(--td-divider); border-radius: var(--td-radius); padding: 10px 12px; background: var(--td-bg); }
+.mcard { border-radius: var(--td-radius); padding: 12px 14px; background: var(--td-container); }
 .mcard h3 { margin: 0 0 8px; font-size: .9rem; display: flex; align-items: center; gap: 8px; }
 .mcard h3 .grow { flex: 1; }
 .mevent { display: flex; gap: 10px; padding: 8px 0; border-top: 1px solid var(--td-divider); align-items: flex-start; }
@@ -522,8 +541,8 @@ const MAINT_STYLES = `
 .mevent .body { flex: 1; min-width: 0; font-size: .88rem; }
 .mevent .when { color: var(--td-muted); font-size: .8rem; }
 .mevent .note { margin-top: 2px; white-space: pre-wrap; word-break: break-word; }
-.macc { border: 1px solid var(--td-divider); border-radius: var(--td-radius); overflow: hidden; background: var(--td-bg); }
-.macc-head { display: flex; align-items: center; gap: 8px; padding: 2px 8px 2px 2px; background: var(--td-surface); flex-wrap: wrap; }
+.macc { border-radius: var(--td-radius); overflow: hidden; background: var(--td-container); }
+.macc-head { display: flex; align-items: center; gap: 8px; padding: 4px 8px 4px 2px; flex-wrap: wrap; }
 .macc-body { padding: 8px 12px 12px; }
 .mtank-wrap { display: flex; gap: 16px; align-items: stretch; flex-wrap: wrap; }
 .mtank { position: relative; width: 74px; height: 170px; border: 2px solid var(--td-divider); border-radius: 10px 10px 16px 16px; overflow: hidden; background: var(--td-surface); flex: 0 0 auto; }
@@ -543,10 +562,10 @@ const MAINT_STYLES = `
 .mdoc .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mupload { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .mcal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
-.mcal .dow { font-size: .7rem; text-align: center; color: var(--td-muted); font-weight: 700; text-transform: uppercase; }
-.mcal .day { min-height: 84px; border: 1px solid var(--td-divider); border-radius: 8px; padding: 4px; font-size: .75rem; display: flex; flex-direction: column; gap: 2px; background: var(--td-bg); overflow: hidden; }
+.mcal .dow { font-size: .75rem; text-align: center; color: var(--td-muted); font-weight: 500; }
+.mcal .day { min-height: 84px; border-radius: var(--td-radius-sm); padding: 4px; font-size: .75rem; display: flex; flex-direction: column; gap: 2px; background: var(--td-container); overflow: hidden; }
 .mcal .day.out { opacity: .45; }
-.mcal .day.today { border-color: var(--td-accent); box-shadow: inset 0 0 0 1px var(--td-accent); }
+.mcal .day.today { box-shadow: inset 0 0 0 2px var(--td-accent); }
 .mcal .num { font-weight: 700; font-size: .78rem; }
 .mcal .item { border-radius: 6px; padding: 1px 4px; background: var(--td-surface); border: none; text-align: left; font-size: .7rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; color: var(--td-text); }
 .mcal .item.over, .mcal .item.trig { background: color-mix(in srgb, var(--td-danger) 16%, transparent); }
@@ -620,7 +639,7 @@ const RECIPE_STYLES = `
 .rfilters select { min-height: 36px; padding: 4px 8px; max-width: 100%; flex: 1 1 140px; }
 .rnote { font-size: .8rem; color: var(--td-muted); margin-bottom: 8px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .rgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
-.rcard { border: 1px solid var(--td-divider); border-radius: var(--td-radius); overflow: hidden; display: flex; flex-direction: column; background: var(--td-bg); min-width: 0; }
+.rcard { border-radius: var(--td-radius); overflow: hidden; display: flex; flex-direction: column; background: var(--td-container); min-width: 0; }
 .rimg { aspect-ratio: 16 / 10; background: var(--td-surface); display: flex; align-items: center; justify-content: center; color: var(--td-muted); overflow: hidden; }
 .rimg ha-icon { --mdc-icon-size: 36px; opacity: .45; }
 .rimg img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -637,7 +656,7 @@ const RECIPE_STYLES = `
   .rimg { flex: 0 0 92px; width: 92px; aspect-ratio: auto; min-height: 92px; }
   .ractions .btn { flex: 1 1 40%; padding: 4px 8px; }
 }
-.rgroup { grid-column: 1 / -1; font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; color: var(--td-muted); font-weight: 600; padding: 6px 2px 0; }
+.rgroup { grid-column: 1 / -1; font-size: .875rem; color: var(--td-muted); font-weight: 500; padding: 6px 4px 0; }
 .rmore { display: flex; justify-content: center; margin: 12px 0; }
 .rrow { display: flex; gap: 10px; align-items: center; padding: 8px 4px; border-top: 1px solid var(--td-divider); cursor: pointer; }
 .rrow:first-child { border-top: none; }
@@ -769,8 +788,8 @@ const SCAN_STYLES = `
 .td-scan .smanual button { border-radius: 22px; border: none; padding: 0 16px; background: var(--td-accent, #03a9f4); color: #fff; font-weight: 600; }
 .td-scan .sengine { text-align: center; font-size: .75rem; opacity: .65; }
 .backdrop.sheet-wrap { align-items: flex-end; }
-.dialog.sheet { width: min(560px, 100%); border-radius: 18px 18px 0 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
-@media (min-width: 700px) { .backdrop.sheet-wrap { align-items: center; } .dialog.sheet { border-radius: var(--td-radius); } }
+.dialog.sheet { width: min(560px, 100%); border-radius: var(--td-radius-xl) var(--td-radius-xl) 0 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+@media (min-width: 700px) { .backdrop.sheet-wrap { align-items: center; } .dialog.sheet { border-radius: var(--td-radius-xl); } }
 .ssheet-head { display: flex; gap: 12px; align-items: flex-start; }
 .ssheet-head .sicon { width: 44px; height: 44px; border-radius: 12px; background: var(--td-surface); display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
 .ssheet-head h2 { margin: 0; font-size: 1.15rem; }
@@ -819,15 +838,15 @@ const COOK_STYLES = `
 .cmeta h2 { margin: 0 0 6px; font-size: 1.5rem; line-height: 1.2; overflow-wrap: anywhere; }
 .cmeta .cdesc { color: var(--td-muted); margin: 0 0 10px; line-height: 1.45; }
 .ctimes { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 10px 0; }
-.ctimes div { display: flex; flex-direction: column; font-size: .75rem; color: var(--td-muted); text-transform: uppercase; letter-spacing: .04em; }
-.ctimes strong { font-size: 1rem; color: var(--td-text); text-transform: none; letter-spacing: 0; }
+.ctimes div { display: flex; flex-direction: column; font-size: .8rem; color: var(--td-muted); }
+.ctimes strong { font-size: 1rem; color: var(--td-text); }
 .cscale { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
 .cscale .chip { min-width: 52px; min-height: 40px; justify-content: center; font-weight: 700; }
 .cook-cols { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 22px; padding: 0 16px; }
 @media (max-width: 860px) { .cook-cols { grid-template-columns: minmax(0, 1fr); padding: 0 14px; } }
 .cook-cols h3 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 14px 0 8px; font-size: 1.15rem; }
 .caddmissing { width: 100%; justify-content: center; min-height: 46px; margin-bottom: 8px; }
-.csection { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; color: var(--td-muted); font-weight: 700; margin: 14px 0 4px; }
+.csection { font-size: .875rem; color: var(--td-muted); font-weight: 500; margin: 14px 0 4px; }
 .cing { display: flex; gap: 12px; align-items: flex-start; padding: 9px 2px; border-bottom: 1px solid var(--td-divider); cursor: pointer; font-size: 1.05rem; line-height: 1.4; }
 .cing input { width: 26px; height: 26px; min-height: auto; flex: 0 0 auto; margin: 0; }
 .cing .grow { min-width: 0; overflow-wrap: anywhere; }
@@ -917,10 +936,10 @@ const HOARD_STYLES = `
 .hoard { display: flex; flex-direction: column; gap: 10px; }
 .hname-row { display: grid; grid-template-columns: minmax(0, 1fr) 88px; gap: 10px; align-items: end; }
 .htools { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
-.htools .hscan { background: var(--td-accent); color: var(--text-primary-color, #fff); border: none; border-radius: 22px; padding: 8px 14px; min-height: 44px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; flex: 0 0 auto; }
+.htools .hscan { background: var(--td-tonal); color: var(--td-on-tonal); border: none; border-radius: 24px; padding: 8px 16px; min-height: 48px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; flex: 0 0 auto; }
 .htools .hadd { flex: 1 1 auto; display: flex; gap: 4px; min-width: 0; align-items: center; }
 @media (max-width: 360px) { .htools .hscan span { display: none; } .htools .hscan { padding: 8px 12px; } }
-.hcat { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: var(--td-radius); border: 1px solid var(--td-divider); background: color-mix(in srgb, var(--td-accent) 4%, var(--td-bg)); }
+.hcat { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--td-radius); background: color-mix(in srgb, var(--td-accent) 8%, transparent); }
 .hcat-head { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; }
 .hcat-head > ha-icon { --mdc-icon-size: 20px; color: var(--td-accent); }
 .hcat-head .name { font-weight: 700; font-size: 1rem; }
@@ -929,12 +948,12 @@ const HOARD_STYLES = `
 .hcat-budget { font-size: .8rem; color: var(--td-muted); }
 .hcat-budget.over { color: var(--td-danger); font-weight: 600; }
 .hcat-add { align-self: flex-start; }
-.htools .hadd input { flex: 1; min-width: 0; border-radius: 22px; padding-left: 14px; background: var(--td-surface); border-color: transparent; min-height: 44px; }
+.htools .hadd input { flex: 1; min-width: 0; border-radius: 24px; padding-left: 18px; background: var(--td-surface); border-color: transparent; min-height: 48px; }
 .hpills { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 4px; scrollbar-width: thin; }
 .hpills .chip { flex: 0 0 auto; }
 .hpills .chip ha-icon { --mdc-icon-size: 16px; }
 .hpills .chip .n { font-size: .72rem; opacity: .75; }
-.hbudget { border: 1px solid var(--td-divider); border-radius: var(--td-radius); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; background: var(--td-bg); }
+.hbudget { border-radius: var(--td-radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; background: var(--td-container); }
 .hbudget .hrow { display: flex; gap: 8px 14px; align-items: center; flex-wrap: wrap; font-size: .9rem; }
 .hbudget .hrow .grow { flex: 1; }
 .hbudget .spent { font-weight: 700; font-size: 1rem; }
@@ -946,13 +965,13 @@ const HOARD_STYLES = `
 .hcount ha-icon { --mdc-icon-size: 18px; }
 .hhidden { display: flex; gap: 6px; flex-wrap: wrap; }
 .hhidden .badge { font-size: .8rem; padding: 4px 10px; background: color-mix(in srgb, var(--td-accent) 10%, transparent); color: var(--td-text); }
-.hgroup-head { display: flex; align-items: center; gap: 8px; margin: 8px 2px 2px; font-weight: 600; color: var(--td-muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; }
+.hgroup-head { display: flex; align-items: center; gap: 8px; margin: 8px 4px 2px; font-weight: 500; color: var(--td-muted); font-size: .875rem; }
 .hgroup-head ha-icon { --mdc-icon-size: 18px; }
 .hgroup-head .grow { flex: 1; }
 .hgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; }
-.hcard { border: 1px solid var(--td-divider); border-radius: var(--td-radius); padding: 12px; background: var(--td-bg); display: flex; flex-direction: column; gap: 8px; cursor: pointer; min-width: 0; position: relative; }
+.hcard { border: 1px solid transparent; border-radius: var(--td-radius); padding: 14px; background: var(--td-container); display: flex; flex-direction: column; gap: 8px; cursor: pointer; min-width: 0; position: relative; }
 .hcard:hover { border-color: color-mix(in srgb, var(--td-accent) 55%, var(--td-divider)); }
-.hcard.secret { border-style: dashed; }
+.hcard.secret { border: 1px dashed var(--td-muted); }
 .hcard.gifted { opacity: .7; }
 .hcard.masked { align-items: center; justify-content: center; text-align: center; min-height: 120px; color: var(--td-muted); gap: 4px; }
 .hcard.masked .dragon { font-size: 1.8rem; }
@@ -985,10 +1004,10 @@ const HOARD_STYLES = `
 .hpipe .step { flex: 1; height: 5px; border-radius: 3px; background: var(--td-surface); }
 .hpipe .step.done { background: var(--td-accent); }
 .hpipe-full { display: flex; flex-wrap: wrap; gap: 6px; }
-.hpipe-full button { border: 1px solid var(--td-divider); background: var(--td-bg); border-radius: 16px; padding: 4px 10px; min-height: 34px; display: inline-flex; gap: 4px; align-items: center; font-size: .82rem; }
+.hpipe-full button { border: 1px solid color-mix(in srgb, var(--td-text) 22%, transparent); background: none; border-radius: var(--td-radius-sm); padding: 4px 10px; min-height: 34px; display: inline-flex; gap: 4px; align-items: center; font-size: .82rem; }
 .hpipe-full button ha-icon { --mdc-icon-size: 16px; }
 .hpipe-full button.done { border-color: var(--td-accent); color: var(--td-accent); }
-.hpipe-full button.on { background: var(--td-accent); color: var(--text-primary-color, #fff); border-color: var(--td-accent); font-weight: 600; }
+.hpipe-full button.on { background: var(--td-tonal); color: var(--td-on-tonal); border-color: transparent; font-weight: 500; }
 .hactions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .hactions .grow { flex: 1; }
 .hdeals { border-radius: 10px; background: color-mix(in srgb, #ff7043 10%, transparent); padding: 6px 10px; font-size: .85rem; }
@@ -1050,34 +1069,59 @@ const STYLES = `
   display: block;
   --td-accent: var(--primary-color, #03a9f4);
   --td-bg: var(--card-background-color, var(--ha-card-background, #fff));
-  --td-surface: var(--secondary-background-color, #f4f5f7);
+  --td-on-accent: var(--text-primary-color, #fff);
   --td-text: var(--primary-text-color, #212121);
   --td-muted: var(--secondary-text-color, #727272);
   --td-divider: var(--divider-color, rgba(0,0,0,.12));
   --td-danger: var(--error-color, #db4437);
   --td-warn: var(--warning-color, #ffa600);
   --td-ok: var(--success-color, #43a047);
-  --td-radius: var(--ha-card-border-radius, 12px);
+  /* Material 3 tonal palette, mixed from whatever Home Assistant theme is active (light or dark). */
+  --td-surface: color-mix(in srgb, var(--td-text) 6%, color-mix(in srgb, var(--td-accent) 6%, var(--td-bg)));
+  --td-container: color-mix(in srgb, var(--td-accent) 7%, var(--td-bg));
+  --td-tonal: color-mix(in srgb, var(--td-accent) 20%, var(--td-bg));
+  --td-on-tonal: color-mix(in srgb, var(--td-accent) 45%, var(--td-text));
+  --td-hover: color-mix(in srgb, var(--td-text) 8%, transparent);
+  --td-radius: 16px;
+  --td-radius-sm: 8px;
+  --td-radius-md: 12px;
+  --td-radius-xl: 28px;
+  --td-elev: 0 2px 6px 2px rgba(0,0,0,.12), 0 1px 2px rgba(0,0,0,.2);
   --td-tap: 44px;
   color: var(--td-text);
   font-family: var(--paper-font-body1_-_font-family, inherit);
 }
+/* In the sidebar panel the page itself is tinted, so lists sit on it as nearly card-coloured tiles. */
+:host([panel]) { --td-container: color-mix(in srgb, var(--td-accent) 5%, var(--td-bg)); }
+@supports not (color: color-mix(in srgb, red, blue)) {
+  :host, :host([panel]) { --td-surface: var(--secondary-background-color, #f4f5f7); --td-container: var(--td-bg); --td-tonal: var(--secondary-background-color, #e8eef1); --td-on-tonal: var(--td-text); --td-hover: var(--secondary-background-color, #f4f5f7); }
+}
 * { box-sizing: border-box; }
 ha-card { overflow: hidden; display: flex; flex-direction: column; }
-:host([panel]) ha-card { border-radius: 0; box-shadow: none; min-height: 100%; background: var(--primary-background-color, var(--td-bg)); }
-button { font: inherit; color: inherit; cursor: pointer; }
-input, select, textarea { font: inherit; color: var(--td-text); background: var(--td-bg); border: 1px solid var(--td-divider); border-radius: 8px; padding: 8px 10px; min-height: 40px; }
+:host([panel]) ha-card { border: none; border-radius: 0; box-shadow: none; min-height: 100%; background: color-mix(in srgb, var(--td-accent) 6%, var(--primary-background-color, var(--td-bg))); }
+button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--td-accent); outline-offset: 2px; }
+input[type=checkbox], input[type=radio] { accent-color: var(--td-accent); }
+input, select, textarea { font: inherit; color: var(--td-text); background-color: var(--td-bg); border: 1px solid color-mix(in srgb, var(--td-text) 28%, transparent); border-radius: var(--td-radius-md); padding: 8px 12px; min-height: 44px; }
+input:placeholder-shown { text-overflow: ellipsis; }
+select { appearance: none; -webkit-appearance: none; cursor: pointer; padding-inline-end: 30px !important; text-overflow: ellipsis; background-image: linear-gradient(45deg, transparent 50%, var(--td-muted) 50%), linear-gradient(135deg, var(--td-muted) 50%, transparent 50%); background-position: calc(100% - 17px) 50%, calc(100% - 12px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
 textarea { min-height: 90px; resize: vertical; width: 100%; }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--td-accent); outline-offset: -1px; }
-.td-header { display: flex; align-items: center; gap: 8px; padding: 12px 16px 4px; flex-wrap: wrap; position: relative; }
-.td-title { font-size: 1.25rem; font-weight: 600; flex: 0 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.td-header { display: flex; align-items: flex-start; gap: 8px; padding: 12px 12px 4px 16px; flex-wrap: wrap; position: relative; }
+@media (max-width: 380px) { .td-header { padding-left: 12px; gap: 4px; } .td-emblem { display: none; } .scope-bar .seg button { padding: 6px 8px; white-space: nowrap; } }
+.td-title { font-size: 1.25rem; font-weight: 500; flex: 0 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 40px; }
 .td-emblem { --mdc-icon-size: 28px; opacity: .88; flex: 0 0 auto; }
 .td-people { display: flex; gap: 6px; flex-wrap: wrap; }
-/* One row that never wraps: the category label shrinks (ellipsis) before the buttons move. */
-.td-hrow { display: flex; align-items: center; gap: 8px; flex: 1 1 260px; min-width: 0; }
+/* One row: the category label shrinks (ellipsis) before the buttons move. On a phone the people drop to a row of their own. */
+.td-hrow { display: flex; align-items: center; gap: 4px; flex: 1 1 230px; min-width: 0; }
 .td-hrow .td-people { flex-wrap: nowrap; flex: 0 0 auto; }
-@media (max-width: 420px) { .td-hrow { gap: 4px; } .td-hrow > .icon-btn { width: 36px; height: 36px; } .td-hrow .td-people { gap: 4px; } }
-.avatar { width: 32px; height: 32px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: #fff; font-size: .8rem; font-weight: 600; background-size: cover; background-position: center; flex: 0 0 auto; border: 2px solid transparent; }
+@media (max-width: 600px) {
+  .td-hrow { flex-wrap: wrap; }
+  .mealie-status .long { display: none; }
+  .td-hrow .td-people { order: 9; flex: 1 0 100%; padding: 4px 0 2px; }
+  .td-hrow .td-pick { flex: 1 1 0; }
+}
+.avatar { width: 32px; height: 32px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: #fff; font-size: .8rem; font-weight: 500; background-size: cover; background-position: center; flex: 0 0 auto; border: 2px solid transparent; }
 .avatar.sm { width: 24px; height: 24px; font-size: .65rem; border-width: 1px; }
 .avatar.lg { width: 40px; height: 40px; }
 .chip-person { background: none; border: none; padding: 0; position: relative; opacity: .55; }
@@ -1085,48 +1129,61 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--td-accent);
 .chip-person.on .avatar { border-color: var(--td-accent); }
 .chip-person .home-dot { position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border-radius: 50%; background: var(--td-ok); border: 2px solid var(--td-bg); }
 .icon-btn { background: none; border: none; width: 40px; height: 40px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: var(--td-muted); flex: 0 0 auto; }
-.icon-btn:hover { background: var(--td-surface); color: var(--td-text); }
+.icon-btn:hover { background: var(--td-hover); color: var(--td-text); }
+.icon-btn:disabled { opacity: .38; cursor: not-allowed; }
 .icon-btn.sm { width: 32px; height: 32px; }
 .icon-btn.sm ha-icon { --mdc-icon-size: 18px; }
-.td-brain { display: flex; gap: 6px; padding: 8px 16px; align-items: center; }
-.td-brain input { flex: 1; border-radius: 22px; padding-left: 16px; min-height: 44px; background: var(--td-surface); border-color: transparent; }
+.td-brain { display: flex; padding: 8px 12px; }
+.td-bar { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; min-height: 52px; padding: 0 6px 0 16px; border-radius: 26px; background: var(--td-surface); }
+.td-bar > ha-icon { --mdc-icon-size: 20px; color: var(--td-accent); flex: 0 0 auto; }
+.td-bar:focus-within, .quick-add:focus-within { outline: 2px solid var(--td-accent); outline-offset: -2px; }
+.td-bar input, .td-bar input:focus { flex: 1; min-width: 0; border: none; outline: none; background: none; }
 .td-brain .icon-btn.mic.on { color: var(--td-danger); animation: pulse 1s infinite; }
-.td-brain .send { background: var(--td-accent); color: var(--text-primary-color, #fff); }
+.icon-btn.send, .icon-btn.send:hover { background: var(--td-accent); color: var(--td-on-accent); }
 @keyframes pulse { 50% { opacity: .4; } }
 .td-pick { flex: 0 1 auto; min-width: 0; margin-right: auto; }
-.td-picker { max-width: 100%; display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--td-divider); background: var(--td-surface); border-radius: 22px; padding: 6px 8px 6px 12px; min-height: 40px; font-weight: 600; color: var(--td-text); }
-.td-picker:hover { border-color: var(--td-accent); }
+.td-picker { max-width: 100%; display: inline-flex; align-items: center; gap: 8px; border: none; background: var(--td-tonal); border-radius: 20px; padding: 0 8px 0 14px; min-height: 40px; font-size: 1rem; font-weight: 500; color: var(--td-on-tonal); }
+.td-picker:hover { box-shadow: 0 1px 3px rgba(0,0,0,.2); }
+.td-picker > ha-icon:first-child { --mdc-icon-size: 20px; flex: 0 0 auto; }
 .td-picker .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .td-picker .count, .menu .count { background: var(--td-accent); color: var(--text-primary-color, #fff); border-radius: 10px; padding: 0 7px; font-size: .75rem; font-weight: 700; flex: 0 0 auto; }
-.td-picker .chev { --mdc-icon-size: 20px; color: var(--td-muted); flex: 0 0 auto; }
+.td-picker .chev { --mdc-icon-size: 20px; flex: 0 0 auto; }
 .menu .count { margin-left: auto; background: var(--td-surface); color: var(--td-muted); }
-.menu button.on { background: color-mix(in srgb, var(--td-accent) 12%, transparent); color: var(--td-accent); font-weight: 600; }
+.menu button.on { background: var(--td-tonal); color: var(--td-on-tonal); font-weight: 500; }
 .menu button.on .count { background: var(--td-accent); color: var(--text-primary-color, #fff); }
 .menu .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu button { min-width: 0; flex: 0 0 auto; }
 .menu button > ha-icon { flex: 0 0 auto; }
 .menu .lock { --mdc-icon-size: 14px; opacity: .7; }
 .menu .sep { height: 1px; background: var(--td-divider); margin: 4px 6px; flex: 0 0 auto; }
-.tab { background: none; border: none; padding: 10px 12px; border-radius: 8px 8px 0 0; white-space: nowrap; color: var(--td-muted); display: inline-flex; gap: 6px; align-items: center; border-bottom: 3px solid transparent; }
-.tab.on { color: var(--td-accent); border-bottom-color: var(--td-accent); font-weight: 600; }
+.tab { background: none; border: none; padding: 10px 12px; border-radius: var(--td-radius-sm) var(--td-radius-sm) 0 0; white-space: nowrap; color: var(--td-muted); font-weight: 500; display: inline-flex; gap: 6px; align-items: center; border-bottom: 3px solid transparent; }
+.tab:hover { background: var(--td-hover); }
+.tab ha-icon { --mdc-icon-size: 20px; }
+.tab.on { color: var(--td-accent); border-bottom-color: var(--td-accent); }
 .tab .count { background: var(--td-surface); border-radius: 10px; padding: 0 7px; font-size: .75rem; color: var(--td-muted); }
-.td-filters { display: flex; padding: 0 16px 6px; }
-.chip { border: 1px solid var(--td-divider); background: var(--td-bg); border-radius: 16px; padding: 4px 12px; font-size: .85rem; min-height: 32px; display: inline-flex; align-items: center; gap: 4px; }
-.chip.on { background: var(--td-accent); border-color: var(--td-accent); color: var(--text-primary-color, #fff); }
+.td-filters { display: flex; padding: 0 12px 6px; }
+.chip { border: 1px solid color-mix(in srgb, var(--td-text) 22%, transparent); background: none; border-radius: var(--td-radius-sm); padding: 4px 12px; font-size: .85rem; font-weight: 500; min-height: 32px; display: inline-flex; align-items: center; gap: 4px; }
+button.chip:hover { background: var(--td-hover); }
+.chip.on, button.chip.on:hover { background: var(--td-tonal); border-color: transparent; color: var(--td-on-tonal); }
 .chip.ghost { border-style: dashed; color: var(--td-muted); }
-.td-search { flex: 1 1 auto; min-width: 0; border-radius: 18px; min-height: 40px; padding: 6px 14px; }
+.td-search { flex: 1 1 auto; min-width: 0; border-radius: 24px; min-height: 48px; padding: 6px 18px; background: var(--td-surface); border-color: transparent; }
 .td-body { padding: 4px 12px 16px; flex: 1 1 auto; }
 .empty { color: var(--td-muted); text-align: center; padding: 28px 12px; font-size: .95rem; }
 .empty.sm { padding: 10px 8px; font-size: .85rem; }
-.section { margin: 10px 0 4px; }
-.section-head { display: flex; align-items: center; gap: 8px; padding: 6px 4px; color: var(--td-muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; font-weight: 600; flex-wrap: wrap; }
+.section { margin: 12px 0 4px; }
+.section-head { display: flex; align-items: center; gap: 8px; padding: 6px 4px; min-height: 40px; color: var(--td-muted); font-size: .875rem; font-weight: 500; flex-wrap: wrap; }
+.section-head > ha-icon { --mdc-icon-size: 20px; }
 .section-head .grow { flex: 1; }
-.section-head button.link, button.link { background: none; border: none; color: var(--td-accent); font-size: .8rem; text-transform: none; letter-spacing: 0; padding: 4px 6px; }
-.drop { min-height: 8px; border-radius: 10px; transition: background .15s; }
+.section-head button.link, button.link { background: none; border: none; color: var(--td-accent); font-size: .85rem; font-weight: 500; border-radius: var(--td-radius); padding: 6px 10px; }
+button.link:hover { background: color-mix(in srgb, var(--td-accent) 10%, transparent); }
+.drop { min-height: 8px; border-radius: var(--td-radius); transition: background .15s; }
 .drop.over { background: color-mix(in srgb, var(--td-accent) 12%, transparent); outline: 2px dashed var(--td-accent); }
-.task-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 6px; border-radius: 10px; background: var(--td-bg); position: relative; }
-.task-row + .task-row { border-top: 1px solid var(--td-divider); }
-.task-row:hover { background: var(--td-surface); }
+/* Lists are groups of tonal tiles: 2px apart, rounded where the group starts and ends. */
+.task-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 6px; border-radius: 4px; background: var(--td-container); position: relative; }
+.task-row:first-child, .section-head + .task-row, .pack-group-head + .task-row { border-top-left-radius: var(--td-radius); border-top-right-radius: var(--td-radius); }
+.task-row:last-child { border-bottom-left-radius: var(--td-radius); border-bottom-right-radius: var(--td-radius); }
+.task-row + .task-row { margin-top: 2px; }
+@media (hover: hover) { .task-row:hover { background: color-mix(in srgb, var(--td-text) 5%, var(--td-container)); } }
 .task-row.dragging { opacity: .35; }
 .task-row.drop-before { box-shadow: inset 0 3px 0 var(--td-accent); }
 .task-row.drop-after { box-shadow: inset 0 -3px 0 var(--td-accent); }
@@ -1135,40 +1192,59 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--td-accent);
 .task-row { touch-action: pan-y; }
 .task-row.swiping > *, .task-row.swipe-settle > * { transform: translateX(var(--swipe, 0px)); }
 .task-row.swipe-settle > * { transition: transform .18s ease-out; }
-.task-row.swipe-right { background: linear-gradient(to right, var(--td-ok) var(--swipe-abs, 0px), transparent var(--swipe-abs, 0px)); }
-.task-row.swipe-left { background: linear-gradient(to left, var(--td-danger) var(--swipe-abs, 0px), transparent var(--swipe-abs, 0px)); }
+.task-row.swipe-right { background: linear-gradient(to right, var(--td-ok) var(--swipe-abs, 0px), var(--td-container) var(--swipe-abs, 0px)); }
+.task-row.swipe-left { background: linear-gradient(to left, var(--td-danger) var(--swipe-abs, 0px), var(--td-container) var(--swipe-abs, 0px)); }
 .task-row.swipe-right::before, .task-row.swipe-left::before { content: attr(data-swipe-label); position: absolute; top: 50%; transform: translateY(-50%); color: #fff; font-weight: 600; font-size: .85rem; pointer-events: none; white-space: nowrap; }
 .task-row.swipe-right::before { left: 14px; }
 .task-row.swipe-left::before { right: 14px; }
 .task-row.swipe-armed::before { font-size: .95rem; }
-.icon-btn.on { color: var(--td-accent); background: color-mix(in srgb, var(--td-accent) 12%, transparent); }
+.icon-btn.on { color: var(--td-on-tonal); background: var(--td-tonal); }
 .remind-row { display: grid; grid-template-columns: minmax(0, 1fr) 124px; gap: 10px; align-items: end; }
 .remind-hint { margin-top: -4px; }
 .handle { cursor: grab; color: var(--td-muted); touch-action: none; width: 22px; height: 36px; display: inline-flex; align-items: center; justify-content: center; background: none; border: none; padding: 0; opacity: .5; flex: 0 0 auto; }
 .task-row:hover .handle { opacity: 1; }
-.check { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--td-muted); background: none; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; margin-top: 4px; padding: 0; }
+.check { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--td-muted); background: none; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; margin-top: 6px; padding: 0; position: relative; transition: background .12s; }
+/* A finger-sized tap area around the small circle. */
+.check::after { content: ""; position: absolute; inset: -12px -8px; }
+.subtask .check::after { inset: -6px; }
 .check.on { background: var(--td-ok); border-color: var(--td-ok); color: #fff; }
 .check.prio-high { border-color: var(--td-warn); }
 .check.prio-urgent { border-color: var(--td-danger); }
 .check:disabled { opacity: .4; cursor: not-allowed; }
-.task-main { flex: 1 1 auto; min-width: 0; cursor: pointer; padding-top: 2px; }
+.task-main { flex: 1 1 auto; min-width: 0; cursor: pointer; padding-top: 7px; }
 .summary { font-size: 1rem; line-height: 1.35; word-break: break-word; }
 .meta { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 3px; align-items: center; }
-.badge { font-size: .72rem; border-radius: 10px; padding: 1px 8px; background: var(--td-surface); color: var(--td-muted); display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; text-decoration: none; }
+.badge { font-size: .75rem; border-radius: var(--td-radius-sm); padding: 1px 8px; min-height: 20px; border: none; background: var(--td-surface); color: var(--td-muted); display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; text-decoration: none; }
 .badge ha-icon { --mdc-icon-size: 14px; }
+.col .badge { white-space: normal; }
+.badge ha-icon { flex: 0 0 auto; }
 .badge.overdue, .badge.urgent, .badge.expired { background: color-mix(in srgb, var(--td-danger) 16%, transparent); color: var(--td-danger); }
 .badge.today, .badge.high { background: color-mix(in srgb, var(--td-warn) 18%, transparent); color: color-mix(in srgb, var(--td-warn) 70%, var(--td-text)); }
 .badge.streak { background: color-mix(in srgb, #ff7043 16%, transparent); color: #e64a19; }
 .badge.ok { background: color-mix(in srgb, var(--td-ok) 16%, transparent); color: var(--td-ok); }
-.badge.plan { background: none; border: 1px solid var(--td-divider); }
+.badge.plan { background: none; box-shadow: inset 0 0 0 1px var(--td-divider); }
 .lastdone { font-size: .74rem; color: var(--td-muted); font-style: italic; }
-.progress { height: 4px; background: var(--td-surface); border-radius: 2px; overflow: hidden; width: 70px; display: inline-block; vertical-align: middle; }
+.progress { height: 4px; background: color-mix(in srgb, var(--td-text) 12%, transparent); border-radius: 2px; overflow: hidden; width: 70px; display: inline-block; vertical-align: middle; }
 .progress > span { display: block; height: 100%; background: var(--td-ok); transition: width .2s; }
 .progress.wide { width: 100%; height: 6px; margin-top: 6px; }
-.assignees { display: flex; gap: 2px; flex: 0 0 auto; padding-top: 4px; }
+.assignees { display: flex; gap: 2px; flex: 0 0 auto; padding-top: 6px; }
 .row-actions { display: flex; gap: 0; flex: 0 0 auto; }
-.row-actions .icon-btn { width: 34px; height: 34px; }
-.claim { border: 1px solid var(--td-accent); color: var(--td-accent); background: none; border-radius: 14px; padding: 2px 10px; font-size: .8rem; margin-top: 4px; }
+.row-actions .icon-btn { width: 36px; height: 36px; }
+.row-actions .icon-btn ha-icon { --mdc-icon-size: 20px; }
+/* Only Edit is always there. Move and Snooze appear on hover or, on a phone, when the task is open. */
+@media (hover: hover) and (pointer: fine) and (min-width: 601px) {
+  .row-actions .sec { opacity: 0; transition: opacity .12s; }
+  .task-row:hover .sec, .task-row:focus-within .sec, .task-row.expanded .sec { opacity: 1; }
+}
+@media (max-width: 600px) {
+  .row-actions .sec { display: none; }
+  .task-row.expanded { flex-wrap: wrap; }
+  .task-row.expanded .task-main { flex: 1 1 0; }
+  .task-row.expanded .row-actions { flex: 1 0 100%; gap: 8px; padding: 4px 0 0 38px; }
+  .task-row.expanded .row-actions .icon-btn { display: inline-flex; width: auto; padding: 0 14px 0 10px; gap: 6px; border-radius: 18px; background: var(--td-surface); color: var(--td-text); font-size: .85rem; font-weight: 500; }
+  .task-row.expanded .row-actions .icon-btn::after { content: attr(data-label); }
+}
+.claim { border: none; color: var(--td-on-tonal); background: var(--td-tonal); border-radius: 16px; padding: 4px 14px; min-height: 32px; font-size: .85rem; font-weight: 500; margin-top: 6px; }
 .details { margin: 6px 0 2px; font-size: .9rem; color: var(--td-text); }
 .details p { margin: 4px 0; }
 .details ul { margin: 4px 0; padding-left: 20px; }
@@ -1181,29 +1257,41 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--td-accent);
 .quick .section-head { color: var(--td-accent); }
 .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
 .col { background: var(--td-surface); border-radius: var(--td-radius); padding: 8px; display: flex; flex-direction: column; min-height: 200px; }
+:host([panel]) .col { background: color-mix(in srgb, var(--td-accent) 8%, transparent); }
 .col-head { display: flex; align-items: center; gap: 10px; padding: 6px 6px 10px; font-weight: 600; }
 .col-head .sub { font-weight: 400; font-size: .8rem; color: var(--td-muted); }
 .col .drop { flex: 1; background: transparent; }
-.col .task-row { background: var(--td-bg); margin-bottom: 6px; border-top: none !important; box-shadow: 0 1px 2px rgba(0,0,0,.06); flex-wrap: wrap; row-gap: 0; }
-.col .task-main { flex: 1 1 calc(100% - 70px); }
-.col .assignees { margin-left: auto; padding-top: 0; align-items: center; }
-.col .row-actions .icon-btn { width: 30px; height: 30px; }
+.col .task-row { background: var(--td-bg); border-radius: var(--td-radius-md); margin: 0 0 4px; flex-wrap: wrap; row-gap: 0; }
+.col .task-main { flex: 1 1 calc(100% - 158px); }
+.col .assignees { order: 2; flex: 1 0 100%; justify-content: flex-end; padding: 2px 4px 0 0; }
+.col .assignees:empty, .col [data-drop="person"]:not([data-value="pool"]) .assignees { display: none; }
+.col .row-actions { order: 1; margin-left: auto; }
+.col .row-actions .sec { display: none; }
+.col .task-row.expanded .row-actions .sec { display: inline-flex; }
+.col .row-actions .icon-btn { width: 32px; height: 32px; }
 .col .task-row.drop-before { box-shadow: inset 0 3px 0 var(--td-accent); }
 .col .task-row.drop-after { box-shadow: inset 0 -3px 0 var(--td-accent); }
 :host([kiosk]) .summary { font-size: 1.1rem; }
 :host([kiosk]) .check { width: 32px; height: 32px; }
 .kanban { display: grid; grid-template-columns: repeat(4, minmax(200px, 1fr)); gap: 10px; overflow-x: auto; }
+@media (max-width: 600px) { .kanban { grid-template-columns: repeat(4, minmax(260px, 1fr)); } }
 .shop-add, .inline-add { display: flex; gap: 6px; margin: 8px 0; position: relative; flex-wrap: wrap; }
-.shop-add input, .inline-add input { flex: 1 1 180px; min-height: 46px; }
-.inline-add.compact input { min-height: 38px; }
+.shop-add input, .inline-add input { flex: 1 1 180px; min-height: 48px; }
+.shop-add input { border-radius: 24px; padding-left: 18px; }
+.shop-add .btn, .inline-add .btn { min-height: 48px; border-radius: 24px; }
+.inline-add.compact input { min-height: 44px; }
+.inline-add.compact .btn { min-height: 44px; }
 .inline-add select { flex: 0 1 170px; min-width: 0; }
-.btn { background: var(--td-accent); color: var(--text-primary-color, #fff); border: none; border-radius: 8px; padding: 8px 14px; min-height: 40px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
-.btn.flat { background: var(--td-surface); color: var(--td-text); }
+.btn { background: var(--td-accent); color: var(--td-on-accent); border: none; border-radius: 20px; padding: 6px 18px; min-height: 40px; font-weight: 500; display: inline-flex; align-items: center; gap: 8px; }
+.btn ha-icon { --mdc-icon-size: 20px; }
+.btn:hover:not(:disabled) { box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+.btn.flat { background: var(--td-tonal); color: var(--td-on-tonal); }
 .btn.danger { background: var(--td-danger); }
-.btn.small { min-height: 32px; padding: 4px 10px; font-size: .85rem; }
+.btn.small { min-height: 34px; padding: 4px 14px; font-size: .85rem; border-radius: 17px; }
+.btn.small ha-icon { --mdc-icon-size: 18px; }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
 .aisle-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
-.tile { border: 1px solid var(--td-divider); background: var(--td-bg); border-radius: 12px; min-height: 64px; padding: 10px 12px; text-align: left; display: flex; flex-direction: column; justify-content: center; gap: 2px; position: relative; touch-action: manipulation; }
+.tile, .tile.task-row { margin: 0; border: none; background: var(--td-container); border-radius: var(--td-radius); min-height: 64px; padding: 10px 14px; text-align: left; display: flex; flex-direction: column; justify-content: center; gap: 2px; position: relative; touch-action: manipulation; }
 .tile .name { font-weight: 500; font-size: 1rem; line-height: 1.2; padding-right: 22px; overflow-wrap: anywhere; }
 .tile .qty { font-size: .8rem; color: var(--td-muted); }
 .tile.done { opacity: .5; }
@@ -1211,69 +1299,87 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--td-accent);
 .tile .edit { position: absolute; top: 2px; right: 2px; width: 28px; height: 28px; }
 .history { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 2px 10px; }
 .history .chip small { color: var(--td-muted); }
-.bom { border: 1px solid var(--td-divider); border-radius: var(--td-radius); padding: 6px 10px; margin: 8px 0 12px; }
+.bom { background: var(--td-container); border-radius: var(--td-radius); padding: 6px 12px; margin: 8px 0 12px; }
 .bom table { width: 100%; border-collapse: collapse; font-size: .9rem; }
 .bom td { padding: 4px; border-top: 1px solid var(--td-divider); }
 .bom td.n { width: 1%; white-space: nowrap; }
 .bom tr.acquired td { color: var(--td-muted); text-decoration: line-through; }
-.seg { display: inline-flex; border: 1px solid var(--td-divider); border-radius: 18px; overflow: hidden; flex: 0 0 auto; }
-.seg button { border: none; background: none; padding: 6px 12px; font-size: .85rem; min-height: 36px; display: inline-flex; align-items: center; gap: 6px; }
-.seg button.on { background: var(--td-accent); color: var(--text-primary-color, #fff); }
-.seg button.on.in_stock { background: var(--td-ok); }
-.seg button.on.low { background: var(--td-warn); }
-.seg button.on.out { background: var(--td-danger); }
+.seg { display: inline-flex; border: 1px solid color-mix(in srgb, var(--td-text) 22%, transparent); border-radius: 20px; overflow: hidden; flex: 0 0 auto; }
+.seg button { border: none; background: none; padding: 6px 14px; font-size: .85rem; font-weight: 500; min-height: 38px; display: inline-flex; align-items: center; gap: 6px; }
+.seg button + button { border-left: 1px solid color-mix(in srgb, var(--td-text) 22%, transparent); }
+.seg button.on { background: var(--td-tonal); color: var(--td-on-tonal); }
+.seg button.on.in_stock { background: color-mix(in srgb, var(--td-ok) 24%, var(--td-bg)); color: color-mix(in srgb, var(--td-ok) 45%, var(--td-text)); }
+.seg button.on.low { background: color-mix(in srgb, var(--td-warn) 28%, var(--td-bg)); color: color-mix(in srgb, var(--td-warn) 35%, var(--td-text)); }
+.seg button.on.out { background: color-mix(in srgb, var(--td-danger) 24%, var(--td-bg)); color: color-mix(in srgb, var(--td-danger) 55%, var(--td-text)); }
 .seg ha-icon { --mdc-icon-size: 18px; }
-.pantry-row { display: flex; align-items: center; gap: 10px; padding: 8px 6px; border-top: 1px solid var(--td-divider); flex-wrap: wrap; }
+.pantry-row { display: flex; align-items: center; gap: 10px; padding: 10px 8px 10px 14px; border-radius: 4px; background: var(--td-container); margin-top: 2px; flex-wrap: wrap; }
+.section-head + .pantry-row { border-top-left-radius: var(--td-radius); border-top-right-radius: var(--td-radius); }
+.pantry-row:last-child { border-bottom-left-radius: var(--td-radius); border-bottom-right-radius: var(--td-radius); }
 .pantry-row .grow { flex: 1 1 140px; min-width: 0; }
+@media (max-width: 600px) {
+  .pantry-row .grow { flex: 1 1 calc(100% - 54px); }
+  .pantry-row .seg { order: 1; flex: 1 0 100%; }
+  .pantry-row .seg button { flex: 1; justify-content: center; }
+}
 .scope-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 4px; }
 .scope-bar .note { font-size: .8rem; color: var(--td-muted); display: inline-flex; align-items: center; gap: 4px; }
 .scope-bar .note ha-icon { --mdc-icon-size: 16px; }
-.quick-add { display: flex; gap: 6px; margin: 8px 0 12px; flex-wrap: wrap; }
-.quick-add input { flex: 1 1 220px; min-height: 48px; font-size: 1rem; border-radius: 24px; padding-left: 16px; }
-.quick-add select { flex: 0 1 180px; min-width: 0; max-width: 45%; border-radius: 24px; }
-.quick-add .btn { border-radius: 24px; min-height: 48px; }
-.qsection, .trip-card { border: 1px solid var(--td-divider); border-radius: var(--td-radius); margin: 10px 0; background: var(--td-bg); overflow: hidden; }
+@media (max-width: 600px) { .scope-bar .seg { flex: 1 0 100%; } .scope-bar .seg button { flex: 1; justify-content: center; } }
+.quick-add { display: flex; align-items: center; gap: 6px; margin: 8px 0 12px; min-height: 52px; padding: 0 6px; border-radius: 26px; background: var(--td-container); }
+.quick-add input, .quick-add input:focus { flex: 1 1 0; min-width: 0; font-size: 1rem; padding-left: 12px; border: none; outline: none; background: none; }
+.quick-add select { flex: 0 1 auto; min-width: 0; max-width: 38%; min-height: 36px; padding: 4px 12px; font-size: .85rem; font-weight: 500; border: none; border-radius: var(--td-radius-sm); background-color: var(--td-surface); }
+.qsection { margin: 8px 0; }
+.trip-card { border: 1px solid transparent; border-radius: var(--td-radius); margin: 10px 0; background: var(--td-container); overflow: hidden; }
+.trip-card .task-row { background: none; }
 .qs-head, .trip-head { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 2px; min-height: 48px; }
-.qs-head.inbox { background: color-mix(in srgb, var(--td-accent) 5%, var(--td-bg)); }
 .collapse-btn { background: none; border: none; display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; text-align: left; padding: 6px 4px; min-height: 40px; }
 .collapse-btn .chev { transition: transform .15s; color: var(--td-muted); flex: 0 0 auto; }
 .collapse-btn.closed .chev { transform: rotate(-90deg); }
-.collapse-btn .title { font-weight: 600; font-size: 1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.collapse-btn .title { font-weight: 500; font-size: 1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.collapse-btn > ha-icon { --mdc-icon-size: 22px; }
 .collapse-btn .badge { flex: 0 0 auto; }
-.qs-body { padding: 0 8px 6px; }
-.qs-body .task-row:first-child { border-top: 1px solid var(--td-divider); border-radius: 0; }
+.qs-body { padding: 0; }
+.add-row { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 14px; min-height: 48px; margin-top: 2px; border-radius: 4px 4px var(--td-radius) var(--td-radius); background: var(--td-container); color: var(--td-muted); cursor: text; }
+.add-row:first-child { margin-top: 0; border-radius: var(--td-radius); }
+.add-row ha-icon { --mdc-icon-size: 22px; flex: 0 0 auto; }
+.add-row input, .add-row input:focus { flex: 1; min-width: 0; padding: 8px 4px; border: none; outline: none; background: none; }
+.add-row:focus-within { outline: 2px solid var(--td-accent); outline-offset: -2px; }
+.add-row:focus-within ha-icon { color: var(--td-accent); }
 .qs-actions { display: flex; gap: 0; flex: 0 0 auto; }
 .rename-input { flex: 1; min-height: 36px; font-weight: 600; }
 .trip-head { flex-wrap: wrap; padding: 6px 8px 8px 2px; align-items: flex-start; }
 .trip-head .collapse-btn { align-items: flex-start; }
+.trip-card.master .trip-head { flex-wrap: nowrap; }
+.trip-head > .badge { margin: 8px 6px 0 0; }
+.trip-head .qs-actions { margin-left: auto; }
 .trip-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
 .trip-info .sub { font-size: .82rem; color: var(--td-muted); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.status-chip { font-size: .7rem; border-radius: 10px; padding: 1px 8px; text-transform: uppercase; letter-spacing: .05em; font-weight: 600; background: var(--td-surface); color: var(--td-muted); }
+.status-chip { font-size: .75rem; border-radius: var(--td-radius-sm); padding: 1px 8px; font-weight: 500; background: var(--td-surface); color: var(--td-muted); }
 .status-chip.active { background: color-mix(in srgb, var(--td-ok) 18%, transparent); color: var(--td-ok); }
 .status-chip.upcoming { background: color-mix(in srgb, var(--td-accent) 15%, transparent); color: var(--td-accent); }
 .trip-progress { font-size: .85rem; font-weight: 600; white-space: nowrap; }
-.trip-card.master { border-style: dashed; }
+.trip-card.master { border: 1px dashed var(--td-divider); }
 .trip-body { padding: 0 10px 8px; }
 .pack-group { margin: 4px 0 8px; }
-.pack-group-head { display: flex; align-items: center; gap: 6px; font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; color: var(--td-muted); font-weight: 600; }
-.pack-group-head .collapse-btn .title { font-size: .78rem; }
+.pack-group-head { display: flex; align-items: center; gap: 6px; font-size: .85rem; color: var(--td-muted); font-weight: 500; }
+.pack-group-head .collapse-btn .title { font-size: .85rem; }
 .pack-row { display: flex; align-items: center; gap: 10px; padding: 4px 4px; border-radius: 10px; min-height: 52px; }
-.pack-row + .pack-row { border-top: 1px solid var(--td-divider); }
+.pack-row + .pack-row { margin-top: 0; }
 .pack-row.task-row { padding: 4px; }
-.pack-check { width: 40px; height: 40px; border-radius: 10px; border: 2px solid var(--td-muted); background: none; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; padding: 0; transition: background .12s; }
+.pack-check { width: 36px; height: 36px; border-radius: var(--td-radius-md); border: 2px solid var(--td-muted); background: none; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; padding: 0; transition: background .12s; }
 .pack-check.on { background: var(--td-ok); border-color: var(--td-ok); color: #fff; }
 .pack-check ha-icon { --mdc-icon-size: 24px; }
 .pack-name { flex: 1 1 auto; min-width: 0; font-size: 1rem; word-break: break-word; transition: opacity .12s; cursor: pointer; }
 .pack-row.done .pack-name { text-decoration: line-through; opacity: .5; }
 .icon-btn.repeat.on { color: var(--td-accent); background: color-mix(in srgb, var(--td-accent) 12%, transparent); }
-.td-bulkbar { position: sticky; bottom: 0; display: flex; gap: 6px; padding: 8px 12px; background: var(--td-bg); border-top: 1px solid var(--td-divider); flex-wrap: wrap; align-items: center; }
+.td-bulkbar { position: sticky; bottom: 0; z-index: 5; display: flex; gap: 6px; padding: 10px 14px; background: var(--td-bg); border-radius: var(--td-radius) var(--td-radius) 0 0; box-shadow: var(--td-elev); flex-wrap: wrap; align-items: center; }
 .td-bulkbar select { min-height: 36px; padding: 4px 8px; }
-.sel { width: 22px; height: 22px; margin-top: 6px; accent-color: var(--td-accent); }
+.sel { width: 22px; height: 22px; min-height: 0; flex: 0 0 auto; margin: 7px 0 0 4px; accent-color: var(--td-accent); }
 .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 9; display: flex; align-items: flex-end; justify-content: center; }
 @media (min-width: 640px) { .backdrop { align-items: center; } }
-.dialog { background: var(--td-bg); color: var(--td-text); width: min(640px, 100vw); max-height: 92vh; overflow: auto; border-radius: 16px 16px 0 0; padding: 16px; box-shadow: 0 10px 40px rgba(0,0,0,.3); }
-@media (min-width: 640px) { .dialog { border-radius: 16px; } }
-.dialog h2 { margin: 0 0 12px; font-size: 1.15rem; display: flex; align-items: center; gap: 8px; }
+.dialog { background: var(--td-bg); color: var(--td-text); width: min(640px, 100vw); max-height: 92vh; overflow: auto; border-radius: var(--td-radius-xl) var(--td-radius-xl) 0 0; padding: 20px 16px max(16px, env(safe-area-inset-bottom)); box-shadow: 0 8px 28px rgba(0,0,0,.28); }
+@media (min-width: 640px) { .dialog { border-radius: var(--td-radius-xl); padding: 24px; } }
+.dialog h2 { margin: 0 0 16px; font-size: 1.35rem; font-weight: 500; display: flex; align-items: center; gap: 10px; }
 .dialog h2 .grow { flex: 1; }
 .dialog .hint { font-size: .85rem; color: var(--td-muted); margin: -4px 0 12px; }
 .dialog .banner { font-size: .9rem; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--td-accent) 10%, transparent); margin: 0 0 12px; display: flex; gap: 8px; align-items: center; }
@@ -1284,10 +1390,10 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--td-accent);
 .form input[type=checkbox], .form input[type=radio] { min-height: auto; width: 18px; height: 18px; }
 .form .field { display: flex; flex-direction: column; gap: 6px; font-size: .8rem; color: var(--td-muted); }
 .form .field > span:not(.lastdone) { color: var(--td-text); font-size: .9rem; }
-.choice-grid label { text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--td-divider); background: var(--td-bg); min-height: 56px; display: flex; flex-direction: row; gap: 10px; align-items: center; color: var(--td-text); font-size: .9rem; cursor: pointer; }
+.choice-grid label { text-align: left; padding: 10px 14px; border-radius: var(--td-radius-md); border: none; background: var(--td-container); min-height: 56px; display: flex; flex-direction: row; gap: 12px; align-items: center; color: var(--td-text); font-size: .9rem; cursor: pointer; }
 .choice-grid label small { display: block; color: var(--td-muted); font-size: .75rem; }
 .choice-grid label input { margin: 0; flex: 0 0 auto; }
-.choice-grid label:has(input:checked) { border-color: var(--td-accent); box-shadow: inset 0 0 0 1px var(--td-accent); background: color-mix(in srgb, var(--td-accent) 6%, var(--td-bg)); }
+.choice-grid label:has(input:checked), :host([panel]) .choice-grid label:has(input:checked) { background: var(--td-tonal); color: var(--td-on-tonal); }
 @media (max-width: 480px) { .form { grid-template-columns: 1fr; } }
 .toggle-group { display: flex; gap: 6px; flex-wrap: wrap; }
 .picklist { max-height: 160px; overflow: auto; border: 1px solid var(--td-divider); border-radius: 8px; padding: 4px 8px; }
@@ -1295,10 +1401,14 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--td-accent);
 .dialog-actions { display: flex; gap: 8px; margin-top: 16px; justify-content: flex-end; flex-wrap: wrap; }
 .dialog-actions .grow { flex: 1; }
 .snooze-grid, .choice-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; margin-bottom: 14px; }
-.snooze-grid button, .choice-grid button { text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--td-divider); background: var(--td-bg); min-height: 56px; display: flex; gap: 10px; align-items: center; }
+.snooze-grid button, .choice-grid button { text-align: left; padding: 10px 14px; border-radius: var(--td-radius-md); border: none; background: var(--td-container); min-height: 56px; display: flex; gap: 12px; align-items: center; }
+:host([panel]) .snooze-grid button, :host([panel]) .choice-grid button, :host([panel]) .choice-grid label { background: color-mix(in srgb, var(--td-accent) 7%, var(--td-bg)); }
 .snooze-grid button small, .choice-grid button small { display: block; color: var(--td-muted); font-size: .75rem; }
-.snooze-grid button:hover, .choice-grid button:hover { border-color: var(--td-accent); }
-.choice-grid button.on { border-color: var(--td-accent); box-shadow: inset 0 0 0 1px var(--td-accent); background: color-mix(in srgb, var(--td-accent) 6%, var(--td-bg)); }
+.snooze-grid button > span { flex: 1; min-width: 0; }
+.snooze-grid button:has(.snooze-custom) { grid-column: 1 / -1; }
+.snooze-custom { width: 100%; min-width: 0; margin-top: 4px; }
+.snooze-grid button:hover, .choice-grid button:hover { background: var(--td-tonal); }
+.choice-grid button.on, :host([panel]) .choice-grid button.on { background: var(--td-tonal); color: var(--td-on-tonal); }
 .choice-grid.wide { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
 .icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: 4px; max-height: 136px; overflow: auto; border: 1px solid var(--td-divider); border-radius: 8px; padding: 4px; }
 .icon-grid button { border: 1px solid transparent; background: none; border-radius: 8px; height: 40px; display: inline-flex; align-items: center; justify-content: center; color: var(--td-muted); }
@@ -1311,16 +1421,20 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--td-accent);
 .cat-row.hidden-tab .name { opacity: .45; }
 .cat-row .lock { --mdc-icon-size: 16px; color: var(--td-muted); }
 .history-list { font-size: .85rem; color: var(--td-muted); margin: 6px 0 0; padding-left: 18px; }
-.td-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #323232; color: #fff; border-radius: 10px; padding: 10px 14px; display: flex; align-items: center; gap: 14px; z-index: 10; max-width: calc(100vw - 32px); box-shadow: 0 6px 24px rgba(0,0,0,.35); font-size: .92rem; }
-.td-toast button { background: none; border: none; color: var(--td-accent); font-weight: 700; text-transform: uppercase; letter-spacing: .04em; padding: 6px; }
-.ghost-drag { position: fixed; pointer-events: none; z-index: 11; opacity: .9; transform: rotate(1.5deg); box-shadow: 0 8px 24px rgba(0,0,0,.25); border-radius: 10px; background: var(--td-bg); max-width: 360px; }
-.menu { position: fixed; right: 12px; top: 56px; white-space: nowrap; overflow-y: auto; background: var(--td-bg); border: 1px solid var(--td-divider); border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.18); z-index: 9999; display: flex; flex-direction: column; min-width: 220px; padding: 4px; }
-.menu button { background: none; border: none; text-align: left; padding: 10px 12px; border-radius: 8px; display: flex; gap: 10px; align-items: center; }
-.menu button:hover { background: var(--td-surface); }
-.mealie-status { font-size: .75rem; color: var(--td-muted); background: none; border: 1px solid var(--td-divider); border-radius: 12px; padding: 2px 8px; font-weight: 500; white-space: nowrap; }
-.mealie-status:hover { color: var(--td-accent); border-color: var(--td-accent); }
+.td-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #2f3133; color: #f1f1f1; border-radius: var(--td-radius-md); padding: 8px 10px 8px 16px; min-height: 48px; display: flex; align-items: center; gap: 14px; z-index: 10; max-width: calc(100vw - 32px); box-shadow: var(--td-elev); font-size: .92rem; }
+.td-toast button { background: none; border: none; color: color-mix(in srgb, var(--td-accent) 55%, #fff); font-weight: 500; border-radius: 16px; padding: 6px 12px; }
+.ghost-drag { position: fixed; pointer-events: none; z-index: 11; opacity: .95; transform: rotate(1.5deg); box-shadow: var(--td-elev); border-radius: var(--td-radius) !important; background: var(--td-bg) !important; max-width: 360px; }
+.menu { position: fixed; right: 12px; top: 56px; white-space: nowrap; overflow-y: auto; background: var(--td-bg); color: var(--td-text); border-radius: var(--td-radius); box-shadow: var(--td-elev); z-index: 9999; display: flex; flex-direction: column; min-width: 220px; padding: 6px; font-size: .95rem; font-weight: 400; }
+.menu button { background: none; border: none; text-align: left; padding: 8px 12px; min-height: 44px; border-radius: var(--td-radius-md); display: flex; gap: 12px; align-items: center; }
+.menu button > ha-icon { --mdc-icon-size: 20px; color: var(--td-muted); }
+.menu button.on > ha-icon { color: inherit; }
+.menu button:disabled { opacity: .38; cursor: not-allowed; }
+.menu button.danger, .menu button.danger > ha-icon { color: var(--td-danger); }
+.menu button:hover:not(:disabled):not(.on) { background: var(--td-hover); }
+.mealie-status { font-size: .8rem; color: var(--td-muted); background: none; border: 1px solid currentColor; border-radius: var(--td-radius-sm); padding: 3px 8px; font-weight: 500; white-space: nowrap; }
 .mealie-status.bad { color: var(--td-danger); }
 .error { color: var(--td-danger); padding: 16px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
 `;
 
 /* ------------------------------------------------------------------ */
@@ -1348,6 +1462,7 @@ class TaskDragonCard extends HTMLElement {
       showHistory: false,
       menu: false,
       planMenu: false,
+      sectionMenu: null, // the quick-list section whose ⋮ menu is open
       shop: {},
       recipes: { category: "", sort: "az", query: "" },
       quickScope: storage.get("taskdragon.quickScope", "shared") === "private" ? "private" : "shared",
@@ -1392,6 +1507,10 @@ class TaskDragonCard extends HTMLElement {
     this._onSwipeMove = this._onSwipeMove.bind(this);
     this._onSwipeEnd = this._onSwipeEnd.bind(this);
     this._onViewport = () => this._placeMenus(this.shadowRoot);
+    this._onLocation = () => {
+      // Leaving is announced while the panel is still on screen: keep off other pages' addresses.
+      if (/^\/taskdragon(\/|$)/.test(window.location.pathname)) this._tDeepLink();
+    };
   }
 
   /* ---------------- Lovelace API ---------------- */
@@ -1449,6 +1568,8 @@ class TaskDragonCard extends HTMLElement {
     // Menus are position:fixed; keep them glued to their button while the page scrolls.
     window.addEventListener("resize", this._onViewport);
     window.addEventListener("scroll", this._onViewport, { capture: true, passive: true });
+    // A notification tapped while TaskDragon is already open changes the address without reloading it.
+    window.addEventListener("location-changed", this._onLocation);
   }
 
   disconnectedCallback() {
@@ -1460,6 +1581,7 @@ class TaskDragonCard extends HTMLElement {
     clearTimeout(this._maintPoll);
     window.removeEventListener("resize", this._onViewport);
     window.removeEventListener("scroll", this._onViewport, { capture: true });
+    window.removeEventListener("location-changed", this._onLocation);
   }
 
   _watchedStatesChanged(prev, next) {
@@ -1697,9 +1819,12 @@ class TaskDragonCard extends HTMLElement {
       html`<ha-card>
         <div class="td-header"></div>
         <div class="td-brain" ${this._config.show_brain_dump ? "" : html`hidden`}>
-          <input class="brain-input" type="text" maxlength="4000" placeholder="Brain dump… “pick up 2x4s Saturday morning and add garlic powder to groceries”" enterkeyhint="send" aria-label="Brain dump">
-          <button class="icon-btn mic" data-action="brain-mic" title="Speak"><ha-icon icon="mdi:microphone"></ha-icon></button>
-          <button class="icon-btn send" data-action="brain-send" title="Add"><ha-icon icon="mdi:send"></ha-icon></button>
+          <div class="td-bar">
+            <ha-icon icon="mdi:creation"></ha-icon>
+            <input class="brain-input" type="text" maxlength="4000" placeholder="Brain dump… “pick up 2x4s Saturday morning and add garlic powder to groceries”" enterkeyhint="send" aria-label="Brain dump">
+            <button class="icon-btn mic" data-action="brain-mic" title="Speak" aria-label="Speak"><ha-icon icon="mdi:microphone"></ha-icon></button>
+            <button class="icon-btn send" data-action="brain-send" title="Add" aria-label="Add"><ha-icon icon="mdi:send"></ha-icon></button>
+          </div>
         </div>
         <div class="td-filters" hidden>
           <input class="td-search" type="search" placeholder="Search this list" aria-label="Search" enterkeyhint="search">
@@ -1745,22 +1870,23 @@ class TaskDragonCard extends HTMLElement {
     const hoardTab = this._idx.plans.get(tab)?.archetype === "wishlist_hoard";
     const maintTab = this._idx.plans.get(tab)?.archetype === "home_maintenance";
     const searching = !!(this._ui.searchOpen || this._ui.search);
-    const people = this._board.people || [];
+    const people = this._filtersByPerson(tab) ? this._board.people || [] : [];
     const peopleHtml = people.map((p) => {
       const on = this._ui.people.size ? this._ui.people.has(p.entity_id) : tab === "myday" ? p.entity_id === this._me() : true;
       const home = this._hass?.states[p.entity_id]?.state === "home";
       return html`<button class="chip-person ${on ? "on" : ""}" data-action="person-chip" data-id="${p.entity_id}" title="${p.name}">
         ${this._avatar(p, "")}${home ? html`<span class="home-dot"></span>` : ""}</button>`;
     });
-    const mealie = this._board.mealie?.enabled
-      ? html`<button class="mealie-status ${this._board.mealie.ok === false ? "bad" : ""}" data-action="r-open-browser" title="${this._board.mealie.ok === false ? this._board.mealie.error || "Mealie is unreachable" : "Browse Mealie recipes"}">${this._board.mealie.ok === false ? "⚠ Mealie" : "Mealie ✓"}</button>`
+    // Only worth header space when something is wrong; the recipes are in the ⋮ menu.
+    const mealie = this._board.mealie?.enabled && this._board.mealie.ok === false
+      ? html`<button class="mealie-status bad" data-action="r-open-browser" title="${this._board.mealie.error || "Mealie is unreachable"}">⚠<span class="long"> Mealie</span></button>`
       : "";
     setHTML(
       root.querySelector(".td-header"),
       html`<div class="td-title"><ha-icon class="td-emblem" icon="taskdragon:dragon"></ha-icon>${title} ${mealie}</div>
         <div class="td-hrow">
           ${this._config.plan ? html`<span class="td-pick"></span>` : this._planPickerHtml(tab)}
-          <div class="td-people">${peopleHtml}</div>
+          ${people.length ? html`<div class="td-people">${peopleHtml}</div>` : ""}
           <button class="icon-btn ${searching ? "on" : ""}" data-action="search-toggle" title="Search" aria-label="Search" aria-expanded="${searching ? "true" : "false"}"><ha-icon icon="mdi:magnify"></ha-icon></button>
           ${hoardTab ? "" : html`<button class="icon-btn" data-action="s-open" data-context="auto" title="Scan a barcode" aria-label="Scan a barcode"><ha-icon icon="mdi:barcode-scan"></ha-icon></button>`}
           <button class="icon-btn" data-action="menu" title="More" aria-label="More"><ha-icon icon="mdi:dots-vertical"></ha-icon></button>
@@ -1770,6 +1896,11 @@ class TaskDragonCard extends HTMLElement {
     this._placeMenus(root.querySelector(".td-header"));
     root.querySelector(".td-brain").hidden = !this._config.show_brain_dump || hoardTab || maintTab;
     root.querySelector(".td-filters").hidden = !searching;
+  }
+
+  /** Whether tapping a person in the header changes what this tab shows. */
+  _filtersByPerson(tab) {
+    return tab === "myday" || tab === "family" || ["daily_chores", "projects_diy"].includes(this._idx.plans.get(tab)?.archetype);
   }
 
   /** Open (not done, not snoozed) items for a category, or null where a count means nothing. */
@@ -1800,7 +1931,7 @@ class TaskDragonCard extends HTMLElement {
       ? html`<div class="menu td-planmenu" role="menu" aria-label="Categories">
           ${tabs.map((t) => {
             const c = this._tabCount(t);
-            return html`<button class="${t.key === tab ? "on" : ""}" data-action="tab" data-id="${t.key}" role="menuitem"><ha-icon icon="${t.icon}"></ha-icon><span class="grow">${t.label}</span>${t.plan?.is_private ? html`<ha-icon class="lock" icon="mdi:lock-outline" title="Private"></ha-icon>` : ""}${c !== null ? html`<span class="count">${c}</span>` : ""}</button>`;
+            return html`<button class="${t.key === tab ? "on" : ""}" data-action="tab" data-id="${t.key}" role="menuitem"><ha-icon icon="${t.icon}"></ha-icon><span class="grow">${t.label}</span>${t.plan?.is_private ? html`<ha-icon class="lock" icon="mdi:lock-outline" title="Private"></ha-icon>` : ""}${c ? html`<span class="count">${c}</span>` : ""}</button>`;
           })}
           <div class="sep" role="separator"></div>
           <button data-action="plan-new" role="menuitem"><ha-icon icon="mdi:plus"></ha-icon>New category / plan</button>
@@ -1808,7 +1939,7 @@ class TaskDragonCard extends HTMLElement {
         </div>`
       : "";
     return html`<span class="td-pick"><button class="td-picker" data-action="plan-menu" aria-haspopup="menu" aria-expanded="${this._ui.planMenu ? "true" : "false"}" title="Switch category">
-        <ha-icon icon="${current?.icon || "mdi:format-list-checks"}"></ha-icon><span class="label">${current?.label || "TaskDragon"}</span>${count !== null && count !== undefined ? html`<span class="count">${count}</span>` : ""}<ha-icon class="chev" icon="mdi:menu-down"></ha-icon></button>${menu}</span>`;
+        <ha-icon icon="${current?.icon || "mdi:format-list-checks"}"></ha-icon><span class="label">${current?.label || "TaskDragon"}</span>${count ? html`<span class="count">${count}</span>` : ""}<ha-icon class="chev" icon="mdi:menu-down"></ha-icon></button>${menu}</span>`;
   }
 
   /**
@@ -1857,7 +1988,8 @@ class TaskDragonCard extends HTMLElement {
       ${plan?.archetype === "wishlist_hoard" ? html`<button data-action="h-settings"><ha-icon icon="mdi:tune-variant"></ha-icon>Price tracker settings</button>` : ""}
       <button data-action="plan-new"><ha-icon icon="mdi:playlist-plus"></ha-icon>New category / plan</button>
       <button data-action="categories"><ha-icon icon="mdi:eye-settings-outline"></ha-icon>Manage categories / hidden</button>
-      ${this._board.mealie?.enabled ? html`<button data-action="mealie-sync"><ha-icon icon="mdi:sync"></ha-icon>Sync Mealie now</button>` : ""}
+      ${this._board.mealie?.enabled ? html`<button data-action="r-open-browser"><ha-icon icon="mdi:book-open-page-variant-outline"></ha-icon>Browse recipes</button>
+      <button data-action="mealie-sync"><ha-icon icon="mdi:sync"></ha-icon>Sync Mealie now</button>` : ""}
       <button data-action="refresh"><ha-icon icon="mdi:refresh"></ha-icon>Refresh</button>
       <button data-action="b-open-settings"><ha-icon icon="mdi:cog-outline"></ha-icon>Settings &amp; backups</button>
     </div>`;
@@ -2017,7 +2149,7 @@ class TaskDragonCard extends HTMLElement {
     const canClaim = opts.claim && this._isPool(task) && this._me() && !done;
     const description = expanded && task.description ? html`<div class="details" data-markdown="${task.description}"></div>` : "";
     const promote = opts.promote || plan.archetype === "quick_list";
-    return html`<div class="task-row ${done ? "done" : ""} ${blocked ? "blocked" : ""}" data-uid="${task.uid}">
+    return html`<div class="task-row ${done ? "done" : ""} ${blocked ? "blocked" : ""} ${expanded ? "expanded" : ""}" data-uid="${task.uid}">
       ${this._ui.bulk ? html`<input type="checkbox" class="sel" data-action="bulk-select" data-id="${task.uid}" ${this._ui.selected.has(task.uid) ? html`checked` : ""} aria-label="Select">` : ""}
       ${opts.noDrag ? "" : html`<button class="handle" data-drag="${task.uid}" title="Drag to move" aria-label="Drag"><ha-icon icon="mdi:drag-vertical"></ha-icon></button>`}
       <button class="check ${done ? "on" : ""} prio-${task.priority}" data-action="toggle" data-id="${task.uid}" ${blocked ? html`disabled` : ""}
@@ -2033,13 +2165,13 @@ class TaskDragonCard extends HTMLElement {
       </div>
       <div class="assignees">${assignees}</div>
       <div class="row-actions">
-        ${promote && !done ? html`<button class="icon-btn" data-action="promote" data-id="${task.uid}" title="Move / promote to a plan" aria-label="Move or promote"><ha-icon icon="mdi:arrow-right-bold-circle-outline"></ha-icon></button>` : ""}
+        ${promote && !done ? html`<button class="icon-btn sec" data-action="promote" data-id="${task.uid}" data-label="Move" title="Move / promote to a plan" aria-label="Move or promote"><ha-icon icon="mdi:arrow-right-bold-circle-outline"></ha-icon></button>` : ""}
         ${task.status === "snoozed"
-          ? html`<button class="icon-btn" data-action="unsnooze" data-id="${task.uid}" title="Wake up" aria-label="Wake up"><ha-icon icon="mdi:alarm-off"></ha-icon></button>`
+          ? html`<button class="icon-btn" data-action="unsnooze" data-id="${task.uid}" data-label="Wake up" title="Wake up" aria-label="Wake up"><ha-icon icon="mdi:alarm-off"></ha-icon></button>`
           : done
-            ? task.recurrence_mode === "none" && !task.parent_uid ? html`<button class="icon-btn" data-action="clear-one" data-id="${task.uid}" title="Clear it off the list" aria-label="Clear it off the list"><ha-icon icon="mdi:close-circle-outline"></ha-icon></button>` : ""
-            : html`<button class="icon-btn" data-action="snooze" data-id="${task.uid}" title="Snooze" aria-label="Snooze"><ha-icon icon="mdi:sleep"></ha-icon></button>`}
-        <button class="icon-btn" data-action="open" data-id="${task.uid}" title="Edit" aria-label="Edit"><ha-icon icon="mdi:pencil-outline"></ha-icon></button>
+            ? task.recurrence_mode === "none" && !task.parent_uid ? html`<button class="icon-btn" data-action="clear-one" data-id="${task.uid}" data-label="Clear" title="Clear it off the list" aria-label="Clear it off the list"><ha-icon icon="mdi:close-circle-outline"></ha-icon></button>` : ""
+            : html`<button class="icon-btn sec" data-action="snooze" data-id="${task.uid}" data-label="Snooze" title="Snooze" aria-label="Snooze"><ha-icon icon="mdi:sleep"></ha-icon></button>`}
+        <button class="icon-btn" data-action="open" data-id="${task.uid}" data-label="Edit" title="Edit" aria-label="Edit"><ha-icon icon="mdi:pencil-outline"></ha-icon></button>
       </div>
     </div>`;
   }
@@ -2171,13 +2303,13 @@ class TaskDragonCard extends HTMLElement {
         ? names.length
           ? `Private · shared with ${names.join(", ")}`
           : "Private · only you can see this list"
-        : "Everyone in the household sees this list";
+        : "";
     return html`<div class="scope-bar">
         <div class="seg" role="tablist" aria-label="Which quick list">
           <button class="${scope === "shared" ? "on" : ""}" role="tab" aria-selected="${scope === "shared"}" data-action="quick-scope" data-id="shared" ${quick.shared ? "" : html`disabled`}><ha-icon icon="mdi:home-heart"></ha-icon>Shared household</button>
           <button class="${scope === "private" ? "on" : ""}" role="tab" aria-selected="${scope === "private"}" data-action="quick-scope" data-id="private" ${quick.private ? "" : html`disabled`}><ha-icon icon="mdi:lock-outline"></ha-icon>My private</button>
         </div>
-        <span class="note"><ha-icon icon="${scope === "private" ? "mdi:eye-off-outline" : "mdi:account-group-outline"}"></ha-icon>${note}</span>
+        ${note ? html`<span class="note"><ha-icon icon="mdi:eye-off-outline"></ha-icon>${note}</span>` : ""}
         ${scope === "private" && plan.is_owner ? html`<button class="link" data-action="plan-edit" data-id="${plan.id}">Share…</button>` : ""}
       </div>
       ${this._quickListHtml(plan)}`;
@@ -2194,12 +2326,12 @@ class TaskDragonCard extends HTMLElement {
     const target = this._ui.quickTarget?.[plan.id] || "";
     const parts = [
       html`<div class="quick-add">
-        <input data-focus="qadd-${plan.id}" data-quick-input="${plan.id}" maxlength="500" placeholder="Add to ${plan.name}… (try “Calls: dentist”)" enterkeyhint="done" aria-label="Quick add">
+        <input data-focus="qadd-${plan.id}" data-quick-input="${plan.id}" maxlength="500" placeholder="Add to ${plan.name}…" title="Start with a section name to file it there, like “Calls: dentist”" enterkeyhint="done" aria-label="Quick add">
         <select data-quick-section="${plan.id}" aria-label="Section">
           <option value="">Inbox</option>
           ${sections.map((s) => html`<option value="${s.id}" ${target === s.id ? html`selected` : ""}>${s.name}</option>`)}
         </select>
-        <button class="btn" data-action="quick-add" data-plan="${plan.id}"><ha-icon icon="mdi:plus"></ha-icon>Add</button>
+        <button class="icon-btn send" data-action="quick-add" data-plan="${plan.id}" title="Add" aria-label="Add"><ha-icon icon="mdi:plus"></ha-icon></button>
       </div>`,
       this._quickSectionHtml(plan, null, tasks.filter((t) => sectionOf(t) === ""), 0, sections.length),
       ...sections.map((s, index) => this._quickSectionHtml(plan, s, tasks.filter((t) => sectionOf(t) === s.id), index, sections.length)),
@@ -2222,6 +2354,7 @@ class TaskDragonCard extends HTMLElement {
     const done = tasks.filter((t) => t.status === "completed");
     const name = section ? section.name : "Inbox";
     const renaming = section && this._ui.renaming === section.id;
+    const menuOpen = section && this._ui.sectionMenu === section.id;
     const head = renaming
       ? html`<input class="rename-input" data-focus="ren-${section.id}" data-rename-section="${section.id}" value="${section.name}" maxlength="120" aria-label="Section name" autofocus>
           <button class="icon-btn sm" data-action="section-rename-save" data-id="${section.id}" title="Save" aria-label="Save name"><ha-icon icon="mdi:check"></ha-icon></button>
@@ -2230,25 +2363,30 @@ class TaskDragonCard extends HTMLElement {
           <ha-icon class="chev" icon="mdi:chevron-down"></ha-icon>
           ${section ? "" : html`<ha-icon icon="mdi:inbox-outline"></ha-icon>`}
           <span class="title">${name}</span>
-          <span class="badge">${open.length}${done.length ? ` · ${done.length} done` : ""}</span>
+          ${tasks.length ? html`<span class="badge">${open.length}${done.length ? ` · ${done.length} done` : ""}</span>` : ""}
         </button>
         ${section
           ? html`<span class="qs-actions">
-              <button class="icon-btn sm" data-action="section-rename" data-id="${section.id}" title="Rename" aria-label="Rename section"><ha-icon icon="mdi:pencil-outline"></ha-icon></button>
-              <button class="icon-btn sm" data-action="section-move" data-id="${section.id}" data-dir="-1" ${index === 0 ? html`disabled` : ""} title="Move up" aria-label="Move section up"><ha-icon icon="mdi:arrow-up"></ha-icon></button>
-              <button class="icon-btn sm" data-action="section-move" data-id="${section.id}" data-dir="1" ${index === total - 1 ? html`disabled` : ""} title="Move down" aria-label="Move section down"><ha-icon icon="mdi:arrow-down"></ha-icon></button>
-              <button class="icon-btn sm" data-action="section-delete" data-id="${section.id}" title="Delete section (tasks move to the inbox)" aria-label="Delete section"><ha-icon icon="mdi:delete-outline"></ha-icon></button>
+              <button class="icon-btn" data-action="section-menu" data-focus="smenu-${section.id}" data-id="${section.id}" aria-haspopup="menu" aria-expanded="${menuOpen ? "true" : "false"}" title="Section options" aria-label="Options for ${section.name}"><ha-icon icon="mdi:dots-vertical"></ha-icon></button>
+              ${menuOpen
+                ? html`<div class="menu" role="menu" aria-label="Section options">
+                    <button data-action="section-rename" data-id="${section.id}" role="menuitem"><ha-icon icon="mdi:pencil-outline"></ha-icon>Rename</button>
+                    <button data-action="section-move" data-id="${section.id}" data-dir="-1" role="menuitem" ${index === 0 ? html`disabled` : ""}><ha-icon icon="mdi:arrow-up"></ha-icon>Move up</button>
+                    <button data-action="section-move" data-id="${section.id}" data-dir="1" role="menuitem" ${index === total - 1 ? html`disabled` : ""}><ha-icon icon="mdi:arrow-down"></ha-icon>Move down</button>
+                    <div class="sep" role="separator"></div>
+                    <button class="danger" data-action="section-delete" data-id="${section.id}" role="menuitem" title="Its tasks move to the inbox"><ha-icon icon="mdi:delete-outline"></ha-icon>Delete section</button>
+                  </div>`
+                : ""}
             </span>`
           : ""}`;
     return html`<div class="qsection drop" data-drop="section" data-value="${section ? section.id : ""}">
-      <div class="qs-head ${section ? "" : "inbox"}">${head}</div>
+      <div class="qs-head">${head}</div>
       ${closed
         ? ""
         : html`<div class="qs-body">
             ${open.map((t) => this._taskRow(t, { promote: true }))}
             ${done.map((t) => this._taskRow(t))}
-            ${tasks.length ? "" : html`<div class="empty sm">${section ? "Nothing here yet." : "New items land here."}</div>`}
-            <div class="inline-add compact"><input data-focus="sadd-${key}" data-section-input="${section ? section.id : ""}" data-plan="${plan.id}" maxlength="500" placeholder="+ Add task" enterkeyhint="done" aria-label="Add task to ${name}"></div>
+            <label class="add-row"><ha-icon icon="mdi:plus"></ha-icon><input data-focus="sadd-${key}" data-section-input="${section ? section.id : ""}" data-plan="${plan.id}" maxlength="500" placeholder="Add task" enterkeyhint="done" aria-label="Add task to ${name}"></label>
           </div>`}
     </div>`;
   }
@@ -2587,11 +2725,41 @@ class TaskDragonCard extends HTMLElement {
 
   /* ---------------- Pantry ---------------- */
 
+  /** Days until a pantry item's use-by date; null without one, or when it's all gone. */
+  _useByDays(item) {
+    return item.use_by && item.stock_state !== "out" ? dayDiff(this._today(), item.use_by) : null;
+  }
+
+  /** What to use up now, soonest first. */
+  _useSoon(items) {
+    const left = (i) => this._useByDays(i);
+    return items.filter((i) => left(i) !== null && left(i) <= USE_SOON_DAYS).sort((a, b) => left(a) - left(b) || a.name.localeCompare(b.name));
+  }
+
+  _useByBadge(item) {
+    const left = this._useByDays(item);
+    if (left === null) return "";
+    const [cls, label] =
+      left < 0 ? ["overdue", `Use by was ${monthDay(item.use_by)}`]
+      : left === 0 ? ["today", "Use today"]
+      : left === 1 ? ["today", "Use by tomorrow"]
+      : left <= USE_SOON_DAYS ? ["today", `Use within ${left} days`]
+      : ["", `Use by ${left < 180 ? monthDay(item.use_by) : fullDate(item.use_by)}`];
+    return html`<span class="badge ${cls}"><ha-icon icon="mdi:calendar-clock"></ha-icon>${label}</span>`;
+  }
+
+  _editPantryItem(id) {
+    const item = (this._board.pantry || []).find((i) => i.id === id);
+    if (item) this._openDialog({ kind: "pantry", item: { ...item } });
+  }
+
   _pantryHtml(plan) {
     const q = this._ui.search.trim().toLowerCase();
     const items = (this._board.pantry || []).filter((i) => i.plan_id === plan.id && (!q || i.name.toLowerCase().includes(q)));
-    const groups = new Map();
+    const soon = this._useSoon(items);
+    const groups = new Map(soon.length ? [["Use soon", soon]] : []);
     for (const item of items) {
+      if (soon.includes(item)) continue;
       const key = item.category || (item.is_batch ? "Homemade blends" : "Staples");
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(item);
@@ -2599,7 +2767,7 @@ class TaskDragonCard extends HTMLElement {
     const low = items.filter((i) => i.stock_state !== "in_stock").length;
     const actions = { shopping: "add to list", batch_task: "make a batch", ask: "ask", none: "nothing" };
     const parts = [
-      html`<div class="section-head">${plan.name} <span class="badge ${low ? "today" : "ok"}">${low} low / out</span></div>
+      html`<div class="section-head">${plan.name} <span class="badge ${low ? "today" : "ok"}">${low} low / out</span>${soon.length ? html` <span class="badge overdue">${soon.length} use soon</span>` : ""}</div>
         <div class="inline-add"><input data-focus="pantry-${plan.id}" data-pantry-input="${plan.id}" maxlength="120" placeholder="Add staple or seasoning blend…" enterkeyhint="done">
         <button class="btn flat" data-action="pantry-add" data-plan="${plan.id}" aria-label="Add pantry item"><ha-icon icon="mdi:plus"></ha-icon></button>
         <button class="btn" data-action="s-open" data-context="pantry" data-plan="${plan.id}" title="Scan groceries as you put them away"><ha-icon icon="mdi:barcode-scan"></ha-icon>Scan</button></div>`,
@@ -2609,7 +2777,9 @@ class TaskDragonCard extends HTMLElement {
         ${list.map(
           (item) => html`<div class="pantry-row">
             <div class="grow"><div class="summary">${item.is_batch ? "🧪 " : ""}${item.name}${item.quantity ? html` <span class="badge">${item.quantity}</span>` : ""}</div>
-              <div class="meta">${item.mealie_recipe_slug
+              <div class="meta">${this._useByBadge(item)}${soon.includes(item) && this._board.mealie?.enabled && this._groceryPlan()
+                ? html`<button class="badge" data-action="pantry-recipes" data-id="${item.id}" title="Find recipes that use ${item.name}"><ha-icon icon="mdi:silverware-fork-knife"></ha-icon>Find recipes</button>`
+                : ""}${item.mealie_recipe_slug
                 ? this._board.mealie?.enabled
                   ? html`<button class="badge" data-action="c-open" data-slug="${item.mealie_recipe_slug}" data-name="${item.name}" title="Open the recipe"><ha-icon icon="mdi:chef-hat"></ha-icon>${item.mealie_recipe_slug}</button>`
                   : html`<span class="badge"><ha-icon icon="mdi:chef-hat"></ha-icon>${item.mealie_recipe_slug}</span>`
@@ -3375,14 +3545,35 @@ class TaskDragonCard extends HTMLElement {
     this._renderBody();
   }
 
+  /** Open the recipe browser on recipes that use something. Mealie's search also reads the ingredients, which the list here doesn't have. */
+  async _findRecipes(name) {
+    const plan = this._groceryPlan();
+    if (!plan) return this._showToast("Add a Groceries shopping category to browse recipes");
+    const ui = this._ui.recipes;
+    Object.assign(ui, { query: name, category: "", limit: null, found: null, finding: name });
+    this._ui.tab = plan.id;
+    this._ui.shop[plan.id] = "recipes";
+    this._render();
+    try {
+      const { slugs } = await this._store.call({ type: "taskdragon/mealie_find_recipes", query: name });
+      if (ui.finding === name) ui.found = { query: name, slugs: new Set(slugs) };
+    } catch (err) {
+      console.warn("TaskDragon: Mealie couldn't search for recipes", err); // the names still match
+    }
+    if (ui.finding !== name) return; // looking for something else by now
+    ui.finding = null;
+    if (this._currentTab() === plan.id) this._renderBody();
+  }
+
   _filteredRecipes() {
     const all = this._recipes?.data?.recipes || [];
     const { category, sort, query } = this._ui.recipes;
+    const found = this._ui.recipes.found?.query === query ? this._ui.recipes.found.slugs : null;
     const q = query.trim().toLowerCase();
     let list = all;
     if (category.startsWith("c:")) list = list.filter((r) => r.categories.includes(category.slice(2)));
     else if (category.startsWith("t:")) list = list.filter((r) => r.tags.includes(category.slice(2)));
-    if (q) list = list.filter((r) => [r.name, r.description, ...r.categories, ...r.tags].join(" ").toLowerCase().includes(q));
+    if (q) list = list.filter((r) => found?.has(r.slug) || [r.name, r.description, ...r.categories, ...r.tags].join(" ").toLowerCase().includes(q));
     const byName = (a, b) => a.name.localeCompare(b.name);
     const first = (r) => r.categories[0] || "~Uncategorized";
     const sorters = {
@@ -3455,7 +3646,7 @@ class TaskDragonCard extends HTMLElement {
       <div class="rnote"><ha-icon icon="${settings.skip_seasonings ? "mdi:filter-check-outline" : "mdi:filter-off-outline"}"></ha-icon>
         ${settings.skip_seasonings ? "Add ingredients skips seasonings and anything the pantry has in stock." : "Add ingredients adds everything except what the pantry has in stock."}
         <button class="link" data-action="r-shop-tab" data-plan="${plan.id}" data-id="pantry">Change</button></div>
-      ${list.length ? html`<div class="rgrid">${cards}</div>` : html`<div class="empty">${data.recipes.length ? "No recipes match." : "Mealie has no recipes yet."}</div>`}
+      ${list.length ? html`<div class="rgrid">${cards}</div>` : html`<div class="empty">${!data.recipes.length ? "Mealie has no recipes yet." : ui.finding === ui.query ? "Looking through your recipes' ingredients…" : "No recipes match."}</div>`}
       ${list.length > shown.length ? html`<div class="rmore"><button class="btn flat" data-action="r-more">Show more (${list.length - shown.length} left)</button></div>` : ""}`;
   }
 
@@ -3498,7 +3689,7 @@ class TaskDragonCard extends HTMLElement {
         return html`<div class="mcard"><h3><ha-icon icon="mdi:fridge-outline"></ha-icon>In the house now — ${pp.name}<span class="grow"></span><span class="badge">${mine.filter((i) => i.stock_state === "in_stock").length} in stock</span></h3>
           ${mine.length
             ? html`<div class="rpantry">${mine.map(
-                (i) => html`<label><input type="checkbox" data-action="r-pantry-toggle" data-id="${i.id}" ${i.stock_state === "in_stock" ? html`checked` : ""}>${i.name}${i.stock_state === "low" ? html` <span class="badge today">low</span>` : ""}</label>`,
+                (i) => html`<label><input type="checkbox" data-action="r-pantry-toggle" data-id="${i.id}" ${i.stock_state === "in_stock" ? html`checked` : ""}>${i.name}${i.stock_state === "low" ? html` <span class="badge today">low</span>` : ""}${this._useSoon([i]).length ? html` ${this._useByBadge(i)}` : ""}</label>`,
               )}</div>`
             : html`<div class="empty sm">No staples yet.</div>`}
           <div class="shop-add"><input data-pantry-input="${pp.id}" maxlength="120" placeholder="Add a staple you keep on hand… e.g. rice" enterkeyhint="done" aria-label="Add a pantry staple">
@@ -4091,7 +4282,11 @@ class TaskDragonCard extends HTMLElement {
         );
       },
     });
-    this._showToast(message, applied?.undo ? this._undoWith(applied.undo) : null, [set("low", null, "Mark low"), set("out", "shopping", "Out + add to list")]);
+    this._showToast(message, applied?.undo ? this._undoWith(applied.undo) : null, [
+      { label: "Use-by date", run: () => this._editPantryItem(item.id) },
+      set("low", null, "Mark low"),
+      set("out", "shopping", "Out + add to list"),
+    ]);
   }
 
   /* -------- scan result: part sheet -------- */
@@ -6527,14 +6722,14 @@ class TaskDragonCard extends HTMLElement {
   }
 
   /** Options for a phone picker (task reminders, maintenance notifications); other notify services are listed for administrators only. */
-  _notifyOptionsHtml(current, people, empty) {
+  _notifyOptionsHtml(current, people, empty, assigned = "Whoever it's assigned to") {
     const targets = this._board.notify_targets || [];
     const phones = targets.filter((x) => x.kind === "phone");
     const others = targets.filter((x) => x.kind !== "phone");
     const owner = (x) => x.people.map((p) => people.find((q) => q.entity_id === p)?.name).filter(Boolean).join(", ");
     const missing = current && current !== "assigned" && !targets.some((x) => x.id === current);
     return html`<option value="" ${current ? "" : html`selected`}>${empty}</option>
-      <option value="assigned" ${current === "assigned" ? html`selected` : ""}>Whoever it's assigned to</option>
+      <option value="assigned" ${current === "assigned" ? html`selected` : ""}>${assigned}</option>
       ${phones.length ? html`<optgroup label="Phones & tablets">${phones.map((x) => html`<option value="${x.id}" ${x.id === current ? html`selected` : ""}>${x.name}${owner(x) ? ` (${owner(x)})` : ""}</option>`)}</optgroup>` : ""}
       ${others.length ? html`<optgroup label="Other notify services">${others.map((x) => html`<option value="${x.id}" ${x.id === current ? html`selected` : ""}>${x.name}</option>`)}</optgroup>` : ""}
       ${missing ? html`<option value="${current}" selected>${current} (not found)</option>` : ""}`;
@@ -6720,11 +6915,14 @@ class TaskDragonCard extends HTMLElement {
                ? html`<label>Mealie shopping list<select name="mealie_list_id"><option value="">Not synced</option>${(d.mealieLists || []).map(
                    (l) => html`<option value="${l.id}" ${settings.mealie_list_id === l.id ? html`selected` : ""}>${l.name}</option>`,
                  )}</select></label>`
-               : ""}`
+               : ""}
+             ${this._storeFieldHtml(settings.zone_entity_id || "")}`
           : ""}
         ${p.archetype === "pantry_spices"
           ? html`<label>Push ingredients to<select name="shopping_plan_id"><option value="">Default grocery list</option>${shoppingPlans.map((x) => html`<option value="${x.id}" ${settings.shopping_plan_id === x.id ? html`selected` : ""}>${x.name}</option>`)}</select></label>
-             <label>Batch tasks go to<select name="chore_plan_id"><option value="">Default chores plan</option>${chorePlans.map((x) => html`<option value="${x.id}" ${settings.chore_plan_id === x.id ? html`selected` : ""}>${x.name}</option>`)}</select></label>`
+             <label>Batch tasks go to<select name="chore_plan_id"><option value="">Default chores plan</option>${chorePlans.map((x) => html`<option value="${x.id}" ${settings.chore_plan_id === x.id ? html`selected` : ""}>${x.name}</option>`)}</select></label>
+             <label>Use-by reminders<select name="use_by_target">${this._notifyOptionsHtml(settings.use_by_target || "", this._board.people || [], "Off", privateNow ? "Everyone who can see it" : "Everyone's phones")}</select></label>
+             <label>Remind at<input type="time" name="use_by_time" value="${settings.use_by_time || "09:00"}"></label>`
           : ""}
       </div>
       <div class="dialog-actions">
@@ -6735,6 +6933,21 @@ class TaskDragonCard extends HTMLElement {
         <button class="btn flat" data-action="dialog-close">Cancel</button>
         <button class="btn" data-action="plan-save">${isNew ? "Create" : "Save"}</button>
       </div>`;
+  }
+
+  /** A shopping list's store: arriving in that Home Assistant zone sends the list to your phone. */
+  _storeFieldHtml(current) {
+    const states = this._hass?.states || {};
+    const zones = Object.keys(states)
+      .filter((e) => e.startsWith("zone.") && (e === current || (e !== "zone.home" && !states[e].attributes?.passive)))
+      .map((e) => [e, states[e].attributes?.friendly_name || e])
+      .sort((a, b) => a[1].localeCompare(b[1]));
+    if (current && !states[current]) zones.unshift([current, `${current} (not found)`]);
+    return html`<label>Store<select name="zone_entity_id"><option value="">None</option>${zones.map(
+      ([id, name]) => html`<option value="${id}" ${id === current ? html`selected` : ""}>${name}</option>`,
+    )}</select><span class="lastdone">${zones.length
+      ? "Whoever arrives there gets what's left on this list on their phone."
+      : "To be reminded when you arrive at a store, first add it as a zone in Home Assistant (Settings → Areas, labels & zones)."}</span></label>`;
   }
 
   _categoriesHtml() {
@@ -6806,6 +7019,7 @@ class TaskDragonCard extends HTMLElement {
         <label class="full">Name<input name="name" value="${i.name || ""}" maxlength="120" autofocus></label>
         <label>Category<input name="category" value="${i.category || ""}" maxlength="120" placeholder="Spices, Baking, Bulk…"></label>
         <label>Amount on hand<input name="quantity" value="${i.quantity || ""}" maxlength="120" placeholder="e.g. 1 jar"></label>
+        <label>Use by<input type="date" name="use_by" value="${i.use_by || ""}"><span class="lastdone">${this._useByHint(i)}</span></label>
         <label class="inline"><input type="checkbox" name="is_batch" ${i.is_batch ? html`checked` : ""}>Homemade batch / blend</label>
         <label>When low or out<select name="low_action">${[["ask", "Ask me"], ["shopping", "Add ingredients to shopping list"], ["batch_task", "Create “make a batch” task"], ["none", "Do nothing"]].map(
           ([v, l]) => html`<option value="${v}" ${i.low_action === v ? html`selected` : ""}>${l}</option>`,
@@ -6821,6 +7035,14 @@ class TaskDragonCard extends HTMLElement {
         <button class="btn flat" data-action="dialog-close">Cancel</button>
         <button class="btn" data-action="pantry-save">Save</button>
       </div>`;
+  }
+
+  /** Under the use-by date: what it does, and where to turn its reminder on. */
+  _useByHint(item) {
+    const settings = this._idx.plans.get(item.plan_id || this._currentTab())?.settings || {};
+    return settings.use_by_target
+      ? `Reminds you ${USE_SOON_DAYS} days before and on the day. Restocking clears it.`
+      : "Restocking clears it. For a phone reminder, turn on Use-by reminders in the category's settings.";
   }
 
   _pantryLowHtml(d) {
@@ -8123,8 +8345,9 @@ class TaskDragonCard extends HTMLElement {
         this._ui.menu = this._ui.planMenu = false;
         this._renderChrome();
       }
-      if (maintMenu) {
+      if (maintMenu || this._ui.sectionMenu) {
         maint.addMenu = maint.headMenu = false;
+        this._ui.sectionMenu = null;
         this._renderBody();
       }
       return;
@@ -8137,6 +8360,10 @@ class TaskDragonCard extends HTMLElement {
     }
     if (maintMenu && action !== "m-add-menu" && action !== "m-head-menu") {
       maint.addMenu = maint.headMenu = false;
+      this._renderBody();
+    }
+    if (this._ui.sectionMenu && action !== "section-menu") {
+      this._ui.sectionMenu = null;
       this._renderBody();
     }
     this._handleAction(action, target, event).catch((err) => console.debug("TaskDragon action failed", err));
@@ -8244,6 +8471,9 @@ class TaskDragonCard extends HTMLElement {
         return this._quickAdd(el.dataset.plan);
       case "section-add":
         return this._sectionAdd(el.dataset.plan);
+      case "section-menu":
+        ui.sectionMenu = ui.sectionMenu === id ? null : id;
+        return this._renderBody();
       case "section-rename":
         ui.renaming = id;
         return this._renderBody();
@@ -8367,7 +8597,11 @@ class TaskDragonCard extends HTMLElement {
       case "pantry-state":
         return this._pantryState(id, el.dataset.state);
       case "pantry-edit":
-        return this._openDialog({ kind: "pantry", item: { ...(this._board.pantry || []).find((i) => i.id === id) } });
+        return this._editPantryItem(id);
+      case "pantry-recipes": {
+        const item = (this._board.pantry || []).find((i) => i.id === id);
+        return item && this._findRecipes(item.name);
+      }
       case "pantry-save":
         return this._pantrySave();
       case "pantry-delete": {
@@ -8515,6 +8749,11 @@ class TaskDragonCard extends HTMLElement {
         this._renderChrome();
         return;
       }
+      if (this._ui.sectionMenu) {
+        this._ui.sectionMenu = null;
+        this._renderBody();
+        return;
+      }
       if (this._dialog) {
         this._closeDialog();
         return;
@@ -8656,16 +8895,23 @@ class TaskDragonCard extends HTMLElement {
     return (this._board.trips || []).find((t) => t.id === id);
   }
 
-  /** A reminder's tap opens TaskDragon at ?task=<uid>: show that task. */
+  /** A notification's tap opens TaskDragon at ?task=<uid> (a reminder) or ?plan=<id> (a store nudge): show it. */
   _tDeepLink() {
-    if (this._tLinked || !this._board || !this.hasAttribute("panel")) return;
-    this._tLinked = true;
+    if (!this._board || !this._idx || !this.hasAttribute("panel")) return;
     const params = new URLSearchParams(window.location.search);
     const uid = params.get("task");
-    if (!uid) return;
-    params.delete("task");
+    const planId = params.get("plan");
+    if (!uid && !planId) return;
+    params.delete("task"); // handled once
+    params.delete("plan");
     const query = params.toString();
     window.history.replaceState(window.history.state, "", `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
+    if (!uid) {
+      if (!this._idx.plans.has(planId)) return this._showToast("That list isn't there anymore");
+      this._ui.tab = this._idx.quickIds.has(planId) ? "quick" : planId;
+      this._ui.shop[planId] = "list"; // not the recipes or pantry last looked at
+      return this._render();
+    }
     const task = this._idx.tasks.get(uid);
     if (!task) return this._showToast("That task isn't on the list anymore");
     const plan = this._planOf(task);
@@ -9059,12 +9305,15 @@ class TaskDragonCard extends HTMLElement {
       this._openDialog({ kind: "pantry-low", item: res.item, state });
       return;
     }
-    this._reportPantry(res);
+    this._reportPantry(res, !!item.use_by && !res.item.use_by);
   }
 
-  _reportPantry(res) {
+  /** ``dated``: its use-by date was cleared by restocking, so offer to set the new one. */
+  _reportPantry(res, dated = false) {
     if (!res.created?.length) {
-      if (res.item.stock_state === "in_stock") this._showToast(`${res.item.name} restocked`);
+      if (res.item.stock_state === "in_stock") {
+        this._showToast(`${res.item.name} restocked`, null, dated ? [{ label: "Set use-by date", run: () => this._editPantryItem(res.item.id) }] : []);
+      }
       return;
     }
     const names = res.created.map((c) => c.summary).join(", ");
@@ -9087,6 +9336,7 @@ class TaskDragonCard extends HTMLElement {
       mealie_recipe_slug: val("mealie_recipe_slug").trim() || null,
       ingredients: val("ingredients"),
       notes: val("notes").trim() || null,
+      use_by: val("use_by") || null,
     };
     if (!item.name) return this._showToast("A pantry item needs a name");
     if (this._dialog.item.id) item.id = this._dialog.item.id;
@@ -9108,7 +9358,7 @@ class TaskDragonCard extends HTMLElement {
       plan.shared_with = [...form.querySelectorAll('[name="share"]:checked')].map((n) => n.value);
     }
     const settings = {};
-    for (const key of ["role", "default_category", "mealie_list_id", "shopping_plan_id", "chore_plan_id"]) {
+    for (const key of ["role", "default_category", "mealie_list_id", "shopping_plan_id", "chore_plan_id", "zone_entity_id", "use_by_target", "use_by_time"]) {
       if (form.querySelector(`[name="${key}"]`)) settings[key] = val(key) || null;
     }
     if (Object.keys(settings).length) plan.settings = settings;
@@ -9364,7 +9614,7 @@ class TaskDragonPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     const style = document.createElement("style");
     style.textContent = `
-      :host { display: block; height: 100%; background: var(--primary-background-color); }
+      :host { display: block; height: 100%; background: color-mix(in srgb, var(--primary-color) 6%, var(--primary-background-color)); }
       .toolbar { display: flex; align-items: center; height: var(--header-height, 56px); padding: 0 12px; gap: 8px;
         background: var(--app-header-background-color, var(--primary-color)); color: var(--app-header-text-color, #fff);
         font-size: 20px; border-bottom: var(--app-header-border-bottom, none); box-sizing: border-box; }

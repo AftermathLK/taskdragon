@@ -101,6 +101,7 @@ from .const import (
 )
 from .database import MDOCS, MOBJECTS, MPARTS, MTASKS, TaskDragonDB, new_id
 from .snooze import describe_rule, validate_rule
+from .store_nudges import clean_zone
 from .timeutil import (
     bucket_for_hour,
     logical_today,
@@ -445,7 +446,7 @@ class Planner:
             return {"shared": shared["id"] if shared else None, "private": private["id"] if private else None}
 
     def _clean_plan_settings(
-        self, incoming: Mapping[str, Any], current: Mapping[str, Any] | None, actor: Actor, is_private: bool
+        self, incoming: Mapping[str, Any], current: Mapping[str, Any] | None, actor: Actor, is_private: bool, archetype: str
     ) -> dict[str, Any]:
         current = dict(current or {})
         merged = {**current}
@@ -475,6 +476,23 @@ class Planner:
                 value = str(value).strip() or None if value is not None else None
                 if value is not None and not _NOTIFY_RE.match(value):
                     raise PlannerError("invalid", "Notify services look like notify.mobile_app_phone")
+            elif key == "zone_entity_id":
+                try:
+                    value = clean_zone(value)
+                except ValueError as err:
+                    raise PlannerError("invalid", str(err)) from None
+                if value is not None and archetype != ARCHETYPE_SHOPPING:
+                    raise PlannerError("invalid", "Only shopping lists can have a store")
+            elif key in ("use_by_target", "use_by_time"):
+                try:
+                    value = reminders.clean_target(value) if key == "use_by_target" else reminders.clean_time(value)
+                except ValueError as err:
+                    raise PlannerError("invalid", str(err)) from None
+                if value is not None and archetype != ARCHETYPE_PANTRY:
+                    raise PlannerError("invalid", "Only pantries have use-by dates")
+                if key == "use_by_target" and value and value != current.get(key):
+                    if self.reminder_allowed is not None and not self.reminder_allowed(value, actor):
+                        raise PlannerError("invalid", "Pick a phone from the list (other notify services need an administrator)")
             else:
                 continue  # unknown keys are dropped rather than stored
             merged[key] = value
@@ -506,7 +524,7 @@ class Planner:
                 "icon": _clean_icon(data.get("icon")),
                 "color": _clean_color(data.get("color")),
                 "is_template": False,
-                "settings": self._clean_plan_settings(dict(data.get("settings") or {}), None, actor, is_private),
+                "settings": self._clean_plan_settings(dict(data.get("settings") or {}), None, actor, is_private, archetype),
                 "owner_user_id": actor.user_id,
                 "is_private": is_private,
                 "shared_with": self._clean_shared_with(data.get("shared_with"), actor.user_id) if is_private else [],
@@ -553,10 +571,10 @@ class Planner:
             allowed["shared_with"] = self._clean_shared_with(changes["shared_with"], plan.get("owner_user_id"))
         if "settings" in changes:
             allowed["settings"] = self._clean_plan_settings(
-                dict(changes["settings"] or {}), plan.get("settings"), actor, is_private
+                dict(changes["settings"] or {}), plan.get("settings"), actor, is_private, plan["archetype"]
             )
         elif is_private and (plan.get("settings") or {}).get("role"):
-            allowed["settings"] = self._clean_plan_settings({}, plan.get("settings"), actor, True)
+            allowed["settings"] = self._clean_plan_settings({}, plan.get("settings"), actor, True, plan["archetype"])
         updated = await self.db.update_plan(plan_id, allowed)
         assert updated is not None
         self._notify([plan_id])
@@ -595,7 +613,7 @@ class Planner:
             return level
 
         due = parse_date(start_date)
-        settings = {k: v for k, v in (template.get("settings") or {}).items() if k not in ("role", "mealie_list_id", PERSONAL_QUICK_KEY)}
+        settings = {k: v for k, v in (template.get("settings") or {}).items() if k not in ("role", "mealie_list_id", "zone_entity_id", PERSONAL_QUICK_KEY)}
         async with self.db.transaction():
             plan = await self.db.tx_create_plan(
                 {
@@ -1124,28 +1142,38 @@ class Planner:
         merged = {**(current or {}), **fields}
         if not merged.get("remind_target"):
             return
-        fields["reminded_for"] = merged.get("due_date") if reminders.already_past(merged, self.now(), self.tz) else None
+        now = self.now()
+        occurrence = reminders.occurrence_date(merged, now.astimezone(self.tz).date())
+        past = occurrence is not None and reminders.already_past(merged, now, self.tz)
+        fields["reminded_for"] = occurrence.isoformat() if past else None
 
     async def due_reminders(self) -> list[dict[str, Any]]:
-        """Tasks whose reminder should go out now. Late ones are marked handled here without being returned."""
+        """Tasks whose reminder should go out now, each with the ``remind_for`` date to mark it with.
+
+        Late ones are marked handled here without being returned.
+        """
         now = self.now()
-        candidates = await self.db.reminder_candidates(now.astimezone(self.tz).date().isoformat())
+        today = now.astimezone(self.tz).date()
+        candidates = await self.db.reminder_candidates(today.isoformat())
         due: list[dict[str, Any]] = []
         stale: dict[str, dict[str, Any]] = {}
         for task in candidates:
             state = reminders.reminder_state(task, now, self.tz)
+            if state not in (reminders.SEND, reminders.STALE):
+                continue
+            task["remind_for"] = str(reminders.occurrence_date(task, today))
             if state == reminders.SEND:
                 due.append(task)
-            elif state == reminders.STALE:
-                stale[task["uid"]] = {"reminded_for": task["due_date"]}
+            else:
+                stale[task["uid"]] = {"reminded_for": task["remind_for"]}
         if stale:
             await self.db.update_tasks(stale, touch=False)
         for task in due:
             task["recurrence_label"] = recurrence.describe(task["recurrence_mode"], task["recurrence_rule"], task["recurrence_interval_days"])
         return due
 
-    async def mark_reminded(self, uid: str, due_date: str | None) -> None:
-        await self.db.update_tasks({uid: {"reminded_for": due_date}}, touch=False)
+    async def mark_reminded(self, uid: str, remind_for: str | None) -> None:
+        await self.db.update_tasks({uid: {"reminded_for": remind_for}}, touch=False)
 
     # ------------------------------------------------------------------
     # Task CRUD
@@ -1602,7 +1630,7 @@ class Planner:
             # A finished batch task restocks the item; so does buying a staple that was pushed as itself.
             restocks = not ref.startswith(PANTRY_SHOPPING_PREFIX) or (item is not None and not item["ingredients"])
             if item is not None and restocks and item["stock_state"] != STOCK_IN:
-                await self.db.save_pantry_item({"id": item["id"], "stock_state": STOCK_IN, "last_restocked_at": now_iso})
+                await self.db.save_pantry_item(self._restocked(item, now_iso))
                 acquired_plans.append(item["plan_id"])
         for hook in self.completion_hooks:
             result = hook(updated, actor)
@@ -1921,6 +1949,11 @@ class Planner:
                 payload[key] = str(data[key]).strip() if data[key] not in (None, "") else None
         if "low_action" in data:
             payload["low_action"] = data["low_action"] if data["low_action"] in LOW_ACTIONS else LOW_ACTION_ASK
+        if "use_by" in data:
+            use_by = parse_date(data["use_by"])
+            if use_by is None and data["use_by"]:
+                raise PlannerError("invalid", "Use-by dates look like 2026-12-31")
+            payload["use_by"] = use_by.isoformat() if use_by else None
         if "is_batch" in data:
             payload["is_batch"] = bool(data["is_batch"])
         if "ingredients" in data:
@@ -1937,6 +1970,14 @@ class Planner:
             self._notify([item["plan_id"]])
         return item
 
+    def _restocked(self, item: Mapping[str, Any], now_iso: str) -> dict[str, Any]:
+        """The changes that put a pantry item back in stock; a use-by date that was for the old one goes."""
+        changes: dict[str, Any] = {"id": item["id"], "stock_state": STOCK_IN, "last_restocked_at": now_iso}
+        use_by = parse_date(item.get("use_by"))
+        if use_by is not None and (item["stock_state"] != STOCK_IN or use_by < self.today()):
+            changes["use_by"] = None
+        return changes
+
     async def set_pantry_state(
         self, item_id: str, state: str, action: str | None = None, actor: Actor = SYSTEM
     ) -> dict[str, Any]:
@@ -1950,7 +1991,7 @@ class Planner:
         now_iso = utc_now_iso()
         changes: dict[str, Any] = {"id": item_id, "stock_state": state}
         if state == STOCK_IN:
-            changes["last_restocked_at"] = now_iso
+            changes = self._restocked(item, now_iso)
         elif previous == STOCK_IN:
             changes["last_low_at"] = now_iso
         item = await self.db.save_pantry_item(changes)

@@ -562,6 +562,9 @@ class BackupManager:
             if isinstance(settings, Mapping):
                 add("notify_service", settings.get("notify_service"), "plans", row.get("id"), "settings.notify_service")
                 add("mealie_shopping_list", settings.get("mealie_list_id"), "plans", row.get("id"), "settings.mealie_list_id")
+                add("zone", settings.get("zone_entity_id"), "plans", row.get("id"), "settings.zone_entity_id")
+                if str(settings.get("use_by_target") or "").startswith("notify."):
+                    add("notify_service", settings["use_by_target"], "plans", row.get("id"), "settings.use_by_target")
         options = self._options()
         add("weather", options.get("weather_entity"), "options", None, "weather_entity")
         add("notify_service", options.get("maintenance_notify_service"), "options", None, "maintenance_notify_service")

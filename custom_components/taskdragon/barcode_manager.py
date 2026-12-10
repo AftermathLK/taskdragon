@@ -112,6 +112,7 @@ class BarcodeManager:
             "category": item.get("category"),
             "quantity": item.get("quantity"),
             "stock_state": item["stock_state"],
+            "use_by": item.get("use_by"),
             "plan_id": item["plan_id"],
             "plan_name": (plan or {}).get("name"),
         }
@@ -462,7 +463,9 @@ class BarcodeManager:
             "match": {**view, **fresh},
             "created": result.get("created") or [],
             "action_needed": bool(result.get("action_needed")),
-            "undo": self.planner.stash_undo("barcode_pantry", {"item_id": item["id"], "plan_id": item["plan_id"], "state": previous}, actor)
+            "undo": self.planner.stash_undo(
+                "barcode_pantry", {"item_id": item["id"], "plan_id": item["plan_id"], "state": previous, "use_by": item.get("use_by")}, actor
+            )
             if previous != status
             else None,
         }
@@ -583,4 +586,6 @@ class BarcodeManager:
         if await self.db.get_pantry_item(payload["item_id"]) is None:
             raise PlannerError("not_found", "That pantry item was deleted")
         await self.planner.set_pantry_state(payload["item_id"], payload["state"], None if payload["state"] == STOCK_IN else LOW_ACTION_NONE, actor)
+        if payload.get("use_by"):
+            await self.planner.save_pantry_item({"id": payload["item_id"], "use_by": payload["use_by"]})  # restocking dropped it
         return {"restored": [payload["item_id"]]}

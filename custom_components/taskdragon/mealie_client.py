@@ -250,15 +250,19 @@ class MealieClient:
             raise MealieError("Recipe not found in Mealie") from err
         return data or {}
 
-    async def async_list_recipes(self) -> list[dict[str, Any]]:
-        """Every recipe summary (name, slug, image key, categories, tags, times), page by page."""
+    async def async_list_recipes(self, search: str | None = None) -> list[dict[str, Any]]:
+        """Every recipe summary (name, slug, image key, categories, tags, times), page by page.
+
+        ``search`` keeps the ones Mealie's search finds, which covers names, descriptions and ingredients.
+        """
+        extra = {"search": search} if search else {}
         recipes: list[dict[str, Any]] = []
         page = 1
         while len(recipes) < MAX_RECIPES:
             data = await self._request(
                 "GET",
                 "/api/recipes",
-                params={"page": page, "perPage": RECIPE_PAGE_SIZE, "orderBy": "name", "orderDirection": "asc"},
+                params={"page": page, "perPage": RECIPE_PAGE_SIZE, "orderBy": "name", "orderDirection": "asc", **extra},
             )
             items = [item for item in _items(data) if isinstance(item, dict)]
             recipes.extend(items)

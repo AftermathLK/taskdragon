@@ -168,7 +168,7 @@ TRANSFER_CHANGES = vol.Schema(TASK_FIELDS, extra=vol.REMOVE_EXTRA)
 PLAN_SETTINGS = vol.Schema(
     {
         vol.Optional(key): OPT_NAME
-        for key in ("role", "default_category", "mealie_list_id", "shopping_plan_id", "chore_plan_id")
+        for key in ("role", "default_category", "mealie_list_id", "shopping_plan_id", "chore_plan_id", "zone_entity_id", "use_by_target", "use_by_time")
     },
     extra=vol.REMOVE_EXTRA,
 )
@@ -232,6 +232,7 @@ def async_register(hass: HomeAssistant) -> None:
         ws_mealie_sync,
         ws_mealie_lists,
         ws_mealie_get_recipes,
+        ws_mealie_find_recipes,
         ws_mealie_get_recipe_detail,
         ws_mealie_recipe_preview,
         ws_mealie_add_recipe_to_groceries,
@@ -716,6 +717,7 @@ async def ws_set_repeatable(hass, connection, msg, coordinator, actor):
                 vol.Optional("ingredients"): vol.Any(_text(MAX_TEXT), vol.All(list, vol.Length(max=200))),
                 vol.Optional("low_action"): vol.In(LOW_ACTIONS),
                 vol.Optional("notes"): vol.Any(None, _text(2000)),
+                vol.Optional("use_by"): DATE,
             }
         ),
     },
@@ -819,6 +821,12 @@ MEAL_TYPE = vol.In(("breakfast", "lunch", "dinner", "side", "snack", "dessert", 
 @_command({vol.Required("type"): "taskdragon/mealie_get_recipes", vol.Optional("refresh", default=False): bool})
 async def ws_mealie_get_recipes(hass, connection, msg, coordinator, actor):
     return await coordinator.recipes.recipes(refresh=msg["refresh"])
+
+
+@_command({vol.Required("type"): "taskdragon/mealie_find_recipes", vol.Required("query"): NAME})
+async def ws_mealie_find_recipes(hass, connection, msg, coordinator, actor):
+    """Recipes that use something (Mealie's own search, which reads the ingredients too)."""
+    return {"slugs": await coordinator.recipes.find(msg["query"])}
 
 
 @_command(

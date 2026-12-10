@@ -97,6 +97,23 @@ def first_calendar_occurrence(rule: str, anchor: date, on_or_after: date) -> dat
     return next_calendar_occurrence(rule, anchor, on_or_after - timedelta(days=1))
 
 
+def latest_calendar_occurrence(rule: str, anchor: date, after: date, until: date) -> date | None:
+    """The last occurrence strictly after ``after`` and on or before ``until``, or ``None``.
+
+    For a repeating task left unfinished, this is the date it most recently came round again.
+    """
+    normalized = validate_rrule(rule)
+    series = rrulestr(normalized, dtstart=datetime.combine(anchor, time()))
+    end = datetime.combine(until, time(23, 59, 59))
+    latest: date | None = None
+    for steps, occurrence in enumerate(series):
+        if occurrence > end or steps >= MAX_OCCURRENCE_STEPS:
+            break
+        if occurrence.date() > after:
+            latest = occurrence.date()
+    return latest
+
+
 def calendar_occurrences(rule: str, anchor: date, after: date, until: date, limit: int = 500) -> list[date]:
     """Occurrences strictly after ``after`` and on or before ``until`` (at most ``limit``).
 

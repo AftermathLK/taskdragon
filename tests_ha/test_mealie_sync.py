@@ -75,7 +75,7 @@ class FakeMealie:
             raise MealieError("Recipe not found in Mealie")
         return self.recipes[slug]
 
-    async def async_list_recipes(self):
+    async def async_list_recipes(self, search=None):
         return [{k: r.get(k) for k in ("id", "slug", "name", "recipeCategory", "tags", "image", "totalTime")} for r in self.recipes.values()]
 
     async def async_create_mealplan(self, day, recipe_id, entry_type="dinner"):

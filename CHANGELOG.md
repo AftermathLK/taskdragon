@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.6.4 (2026-12-10)
+
+Pantry items can have a use-by date.
+
+- **Use-by dates.** A pantry item has an optional **Use by** date. From three days before it, the item moves to a **Use soon** group at the top of the pantry, with a badge that says how long it has left.
+- **Find recipes.** With Mealie connected, each of those items has a button that lists the recipes using it. It looks through the ingredients, not just the names.
+- **Use-by reminders** (off until you pick a phone in the pantry's category settings): at most one notification a day, and only when something has three days left or is at its last day.
+- **Restocking clears the date.** Marking an item In stock again, scanning it or buying it off the shopping list drops the old date, and the message offers to set the new one. Undoing a scan brings the old date back.
+- A new sensor, `sensor.taskdragon_pantry_use_soon`, counts them for automations.
+- Database schema 8: `use_by` on pantry items. Older backups restore as before.
+
+## 1.6.3 (2026-12-10)
+
+Fixes for phone reminders that didn't arrive. No database changes.
+
+- **A repeating task keeps reminding you.** A task on a schedule that wasn't ticked off used to go silent until somebody completed it. It now reminds you on every day its schedule comes round, done or not.
+- **Reminders that get lost are sent again.** Home Assistant doesn't report it when a notification fails, for example while the internet is out. Android phones now confirm each task reminder; without a confirmation it's sent again after 2 and 10 minutes, and a warning is logged if it still didn't arrive. iPhones can't confirm, so theirs go out once.
+- **Reminders stand out on Android.** Everything TaskDragon sends now has its own high-importance notification channel, *TaskDragon reminders*, instead of sharing the app's General one. Its sound and priority are yours to change in Android's notification settings.
+
+## 1.6.2 (2026-12-10)
+
+A shopping list can now remind you when you get to the store. No database changes.
+
+- **Store reminders.** Pick a **Store** (a Home Assistant zone) in a shopping list's category settings. When someone in the household arrives there, what's left on the list goes to that person's phone, and nobody else's. Tapping the notification opens the list.
+- **Not a nag.** You get at most one reminder per store every two hours, and none when the list is empty. **Not today** on the notification keeps that store quiet for you until midnight.
+- **Private lists stay private.** They only remind people they're shared with, and wishlists never do.
+- For automations, the new `taskdragon_store_arrival` event fires along with each reminder, except for private lists.
+
+## 1.6.1 (2026-12-10)
+
+A cleaner, Material-style look. No new features and no database changes.
+
+- **Lists are rounded tiles with softer, tonal colors** taken from your Home Assistant theme, light or dark. Buttons, chips, menus and dialogs match.
+- **Less in the header.** People's pictures show only on the views they filter (My Day, Family, chores and projects), and the Mealie button only when Mealie can't be reached; recipes are under **⋮ → Browse recipes**. On a phone the category's name is no longer squeezed out.
+- **Quick List sections have one ⋮ menu** (rename, move up, move down, delete) instead of four buttons, and adding a task is a single line.
+- **Fewer buttons on each task.** Move and Snooze appear when you point at a task or, on a phone, tap it open.
+- Phone fixes: the snooze date picker no longer runs off the screen, the pantry's buttons line up, and maintenance's summary and filters take less room.
+
 ## 1.6.0 (2026-12-01)
 
 TaskDragon now shows up in Home Assistant's own calendar, dashboards and automations, not just its card. No database changes.

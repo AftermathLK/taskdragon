@@ -17,7 +17,11 @@ Responsibilities:
   plan's notify service and the ``taskdragon_price_alert`` event).
 * Phone reminders for tasks (:mod:`.reminders`): sent from the minute tick to
   companion-app devices, with Done / Snooze buttons answered through the
-  ``mobile_app_notification_action`` event.
+  ``mobile_app_notification_action`` event, and sent again to an Android phone
+  that doesn't confirm it through ``mobile_app_notification_received``.
+* Use-by reminders for pantries (:mod:`.use_by`), from the minute tick too.
+* Store-arrival nudges (:mod:`.store_nudges`): when a household member enters
+  a shopping list's zone, what's left on the list goes to that person's phone.
 * The household snapshot behind the native sensors (:mod:`.household_stats`):
   refreshed shortly after every change and every few minutes (dates roll over
   and softener meters tick without a database change).
@@ -33,13 +37,13 @@ import asyncio
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, CoreState, Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.debounce import Debouncer
@@ -53,12 +57,14 @@ from homeassistant.helpers.event import (
 from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
+from . import use_by
 from .backup_manager import BackupManager
 from .barcode_manager import BarcodeManager
 from .const import (
     AISLES,
     BACKUP_DIRNAME,
     ARCHETYPE_HOARD,
+    ARCHETYPE_PANTRY,
     ARCHETYPE_SHOPPING,
     CONF_BREAKFAST_TIME,
     CONF_CONVERSATION_AGENT,
@@ -97,8 +103,10 @@ from .const import (
     DEFAULT_SHIFT_KEYWORDS,
     DEFAULT_WEEKEND_CHECK_TIME,
     EVENT_PRICE_ALERT,
+    EVENT_STORE_ARRIVAL,
     EVENT_UPDATED,
     HOARD_KEY_FILENAME,
+    OPEN_STATUSES,
     PANEL_URL_PATH,
     SIGNAL_PLAN_ADDED,
     SIGNAL_PLAN_REMOVED,
@@ -125,7 +133,17 @@ from .openfoodfacts import OpenFoodFactsClient
 from .planner import SYSTEM, Actor, Planner, PlannerError
 from .price_tracker import GuardedFetcher, ProductLookup
 from .ratelimit import RateLimiter
-from .reminders import REMIND_ASSIGNED, SNOOZE_MINUTES, notification_data, parse_action, reminder_text
+from .reminders import (
+    GIVE_UP_AFTER,
+    REMIND_ASSIGNED,
+    RETRY_AFTER,
+    SNOOZE_MINUTES,
+    STALE_AFTER,
+    confirmed_uid,
+    notification_data,
+    parse_action,
+    reminder_text,
+)
 from .recipe_browser import RecipeBrowser
 from .shift_balance import Chore, PersonAvailability, balance_chores, parse_keywords, shifts_for_day
 from .snooze import (
@@ -137,6 +155,7 @@ from .snooze import (
     person_arrived,
     weekend_dry_should_wake,
 )
+from .store_nudges import COOLDOWN, arrivals, end_of_day, is_quiet, nudge_data, nudge_text, parse_mute, plan_zone, quieted
 from .timeutil import parse_date, parse_datetime, parse_time, to_utc_iso, utc_now_iso
 from .units import categorize_parsed, name_key, parse_item
 
@@ -147,6 +166,8 @@ MEALIE_PUSH_DELAY = 3.0
 HOARD_TICK = timedelta(minutes=10)
 HOARD_FIRST_TICK_SECONDS = 120
 HOARD_SECRETS_FILE = "hoard.key"  # name inside portable backups (secrets/hoard.key)
+USE_BY_META = "use_by_reminders"  # the last day each pantry's use-by reminder was dealt with
+NUDGES_META = "store_nudges"  # who isn't nudged about which store until when
 BRAIN_DUMP_LIMIT = 30  # per user ...
 BRAIN_DUMP_WINDOW = 600  # ... per ten minutes
 STATS_INTERVAL = timedelta(minutes=5)
@@ -226,6 +247,10 @@ class TaskDragonCoordinator:
         self._push_unsub: CALLBACK_TYPE | None = None
         self._mealie_lock = asyncio.Lock()
         self._rules: list[dict[str, Any]] = []
+        self._store_zones: set[str] = set()
+        self._nudge_lock = asyncio.Lock()
+        # Reminders a phone hasn't confirmed yet, by (task uid, notify service).
+        self._unconfirmed: dict[tuple[str, str], dict[str, Any]] = {}
         self._known_plans: set[str] = set()
         self._tasks: set[asyncio.Task] = set()
         self._shutting_down = False
@@ -261,6 +286,7 @@ class TaskDragonCoordinator:
 
         self._unsubs.append(async_track_time_change(self.hass, self._minute_tick, second=0))
         self._unsubs.append(self.hass.bus.async_listen("mobile_app_notification_action", self._on_notification_action))
+        self._unsubs.append(self.hass.bus.async_listen("mobile_app_notification_received", self._on_notification_received))
         shift_at = parse_time(self.options.get(CONF_SHIFT_CHECK_TIME), parse_time(DEFAULT_SHIFT_CHECK_TIME, time(5)))
         self._unsubs.append(
             async_track_time_change(
@@ -393,6 +419,22 @@ class TaskDragonCoordinator:
     # ------------------------------------------------------------------
     # Phone reminders
     # ------------------------------------------------------------------
+    def _phone_entries(self) -> Iterator[tuple[str, str, ConfigEntry]]:
+        """Each companion-app device that can receive notifications: its notify service, name and config entry."""
+        for entry in self.hass.config_entries.async_entries("mobile_app"):
+            name = str(entry.data.get("device_name") or entry.title or "").strip()
+            service = "mobile_app_" + slugify(name) if name else ""
+            if service and self.hass.services.has_service("notify", service):  # registered for push notifications
+                yield f"notify.{service}", name, entry
+
+    def _confirming_phones(self) -> dict[str, str | None]:
+        """Notify services of phones that can confirm a notification arrived (not iPhones), with the user each belongs to."""
+        return {
+            service: entry.data.get("user_id")
+            for service, _name, entry in self._phone_entries()
+            if str(entry.data.get("manufacturer") or "Apple").lower() != "apple"
+        }
+
     def phones(self) -> list[dict[str, Any]]:
         """Companion-app devices that can receive notifications, with the people they belong to.
 
@@ -410,15 +452,11 @@ class TaskDragonCoordinator:
                 if entry is not None and entry.config_entry_id:
                     by_entry[entry.config_entry_id].add(state.entity_id)
         phones: dict[str, dict[str, Any]] = {}
-        for entry in self.hass.config_entries.async_entries("mobile_app"):
-            name = str(entry.data.get("device_name") or entry.title or "").strip()
-            service = "mobile_app_" + slugify(name) if name else ""
-            if not service or not self.hass.services.has_service("notify", service):
-                continue  # not registered for push notifications
+        for service, name, entry in self._phone_entries():
             people = set(by_entry.get(entry.entry_id, ()))
             if users.get(entry.data.get("user_id")):
                 people.add(users[entry.data["user_id"]])
-            phone = phones.setdefault(f"notify.{service}", {"id": f"notify.{service}", "name": name, "people": set()})
+            phone = phones.setdefault(service, {"id": service, "name": name, "people": set()})
             phone["people"] |= people
         return sorted(({**p, "people": sorted(p["people"])} for p in phones.values()), key=lambda p: p["name"].lower())
 
@@ -446,33 +484,113 @@ class TaskDragonCoordinator:
         people = set(assigned) or set(self.household())
         if plan.get("is_private"):
             # A private plan's reminders only reach the people it is shared with.
-            allowed = {plan.get("owner_user_id"), *(plan.get("shared_with") or [])} - {None}
-            people = {p for p in people if self._person_user(p) in allowed}
+            people = {p for p in people if self._person_sees(p, plan)}
         return [phone["id"] for phone in self.phones() if people & set(phone["people"])]
 
+    def _person_sees(self, person: str, plan: Mapping[str, Any]) -> bool:
+        if not plan.get("is_private"):
+            return True
+        user_id = self._person_user(person)
+        return user_id is not None and self.planner.can_access(plan, Actor(user_id=user_id))
+
     async def _send_reminders(self) -> None:
-        for task in await self.planner.due_reminders():
+        await self._retry_reminders()
+        due = await self.planner.due_reminders()
+        confirming = self._confirming_phones() if due else {}
+        for task in due:
             # Marked first: a failing notify service must not repeat the reminder every minute.
-            await self.planner.mark_reminded(task["uid"], task["due_date"])
+            await self.planner.mark_reminded(task["uid"], task["remind_for"])
             plan = await self.db.get_plan(task["plan_id"])
             if plan is None:
                 continue
             services = self.target_services(task.get("remind_target"), task.get("assigned_to") or [], plan)
             if not services:
-                _LOGGER.debug("No phone to send the reminder for task %s to", task["uid"])
+                _LOGGER.warning("No phone to send the reminder for task %s to: nobody it's for has the Home Assistant app set up", task["uid"])
                 continue
             title, message = reminder_text(task, plan["name"], self.tz)
             data = notification_data(task["uid"], f"/{PANEL_URL_PATH}?task={task['uid']}")
             for service in services:
-                domain, _, name = service.partition(".")
-                try:
-                    await self.hass.services.async_call(domain, name, {"title": title, "message": message, "data": data}, blocking=False)
-                except Exception as err:  # noqa: BLE001 - one missing phone must not stop the other reminders
-                    _LOGGER.warning("Could not send the reminder for task %s through %s: %s", task["uid"], service, err)
+                payload = {"title": title, "message": message, "data": data}
+                if service in confirming:
+                    payload["data"] = {**data, "confirmation": True}
+                    self._unconfirmed[task["uid"], service] = {
+                        "payload": payload,
+                        "remind_for": task["remind_for"],
+                        "user_id": confirming[service],
+                        "sent_at": dt_util.utcnow(),
+                        "retries": 0,
+                    }
+                await self._push(service, payload, f"reminder for task {task['uid']}")
+
+    async def _push(self, service: str, payload: dict[str, Any], what: str) -> None:
+        domain, _, name = service.partition(".")
+        try:
+            await self.hass.services.async_call(domain, name, payload, blocking=False)
+        except Exception as err:  # noqa: BLE001 - one missing phone must not stop the other reminders
+            _LOGGER.warning("Could not send the %s through %s: %s", what, service, err)
+
+    async def _send_use_by(self) -> None:
+        """Once a day per pantry, at the time it's set to: what needs using up (see :mod:`.use_by`)."""
+        now = dt_util.utcnow().astimezone(self.tz)
+        today = now.date()
+        for plan in await self.db.list_plans():
+            settings = plan.get("settings") or {}
+            target = settings.get("use_by_target")
+            if plan["archetype"] != ARCHETYPE_PANTRY or plan["is_template"] or not target:
+                continue
+            moment = datetime.combine(today, parse_time(settings.get("use_by_time"), use_by.REMIND_TIME), self.tz)
+            handled = await self.db.get_meta(USE_BY_META, {}) or {}
+            if now < moment or handled.get(plan["id"]) == today.isoformat():
+                continue
+            # Marked first: a failing notify service must not repeat it every minute.
+            await self.db.set_meta(USE_BY_META, {**handled, plan["id"]: today.isoformat()})
+            rows = use_by.use_soon(await self.db.list_pantry(plan["id"]), today)
+            if now - moment > STALE_AFTER or not use_by.reminder_due(rows):
+                continue
+            title, message = use_by.reminder_text(rows)
+            payload = {"title": title, "message": message, "data": use_by.notification_data(plan["id"], f"/{PANEL_URL_PATH}?plan={plan['id']}")}
+            services = self.target_services(target, [], plan)
+            if not services:
+                _LOGGER.warning("No phone to send the use-by reminder for %s to", plan["id"])
+            for service in services:
+                await self._push(service, payload, f"use-by reminder for {plan['id']}")
+
+    async def _retry_reminders(self) -> None:
+        """Send reminders again to phones that haven't confirmed them.
+
+        Home Assistant swallows a push it couldn't deliver, so silence is the only sign of one. A copy
+        of one that did arrive replaces it without a sound (same tag, ``alert_once``).
+        """
+        now = dt_util.utcnow()
+        for (uid, service), sent in list(self._unconfirmed.items()):
+            waited = now - sent["sent_at"]
+            task = await self.db.get_task(uid)
+            if task is None or task["status"] not in OPEN_STATUSES or task["reminded_for"] != sent["remind_for"]:
+                self._unconfirmed.pop((uid, service), None)  # done, snoozed or rescheduled meanwhile
+            elif waited >= GIVE_UP_AFTER:
+                self._unconfirmed.pop((uid, service), None)
+                _LOGGER.warning("The reminder for task %s went out through %s, but the phone never confirmed receiving it", uid, service)
+            elif sent["retries"] < len(RETRY_AFTER) and waited >= RETRY_AFTER[sent["retries"]]:
+                sent["retries"] += 1
+                payload = sent["payload"]
+                await self._push(service, {**payload, "data": {**payload["data"], "alert_once": True}}, f"reminder for task {uid}")
+
+    @callback
+    def _on_notification_received(self, event: Event) -> None:
+        """A phone confirmed a notification arrived: if it's one of our reminders, stop resending it."""
+        uid = confirmed_uid(event.data)
+        for key, sent in list(self._unconfirmed.items()):
+            if key[0] == uid and sent["user_id"] in (None, event.context.user_id):
+                del self._unconfirmed[key]
 
     @callback
     def _on_notification_action(self, event: Event) -> None:
-        parsed = parse_action(event.data.get("action"))
+        action = event.data.get("action")
+        zone = parse_mute(action)
+        if zone is not None:
+            self._spawn(self._mute_store(zone, event.context.user_id), "taskdragon_store_mute")
+            return
+        parsed = parse_action(action)
         if parsed is not None:
             self._spawn(self._notification_action(*parsed, event.context.user_id), "taskdragon_reminder_action")
 
@@ -494,6 +612,71 @@ class TaskDragonCoordinator:
                 await self.planner.mark_reminded(uid, None)
         except PlannerError as err:
             _LOGGER.info("Reminder button for task %s failed: %s", uid, err)
+
+    # ------------------------------------------------------------------
+    # Store-arrival nudges
+    # ------------------------------------------------------------------
+    @callback
+    def _on_zone_event(self, zone: str, old: Any, new: Any) -> None:
+        """Nudge whoever just entered a shopping list's zone (the zone lists the people inside it)."""
+        # While Home Assistant starts (or a zone is added), people "appear" in zones they were in all along.
+        if zone not in self._store_zones or old is None or new is None or self.hass.state is not CoreState.running:
+            return
+        household = self.household()
+        for person in arrivals(old.attributes.get("persons"), new.attributes.get("persons")):
+            if person in household:
+                self._spawn(self._store_arrival(person, zone), "taskdragon_store_arrival")
+
+    async def _store_arrival(self, person: str, zone: str) -> None:
+        if self.backups.restoring:
+            return
+        async with self._nudge_lock:
+            now = dt_util.utcnow()
+            quiet = await self.db.get_meta(NUDGES_META, {}) or {}
+            if is_quiet(quiet, person, zone, now):
+                return
+            lists: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+            for plan in await self.db.list_plans():
+                if plan_zone(plan) == zone and self._person_sees(person, plan):
+                    items = await self.db.list_tasks(plan["id"], statuses=OPEN_STATUSES, top_level_only=True)
+                    if items:
+                        lists.append((plan, items))
+            if not lists:
+                return
+            # Marked first: a failing notify service must not repeat the nudge on every GPS fix.
+            await self.db.set_meta(NUDGES_META, quieted(quiet, person, zone, now + COOLDOWN, now))
+        state = self.hass.states.get(zone)
+        zone_name = state.name if state else zone
+        shared = [(plan, items) for plan, items in lists if not plan["is_private"]]
+        if shared:  # private lists stay off the event bus
+            self.hass.bus.async_fire(
+                EVENT_STORE_ARRIVAL,
+                {
+                    "person": person,
+                    "zone": zone,
+                    "zone_name": zone_name,
+                    "plan_ids": [plan["id"] for plan, _items in shared],
+                    "items": sum(len(items) for _plan, items in shared),
+                },
+            )
+        title, message = nudge_text(zone_name, [(plan["name"], items) for plan, items in lists])
+        data = nudge_data(zone, f"/{PANEL_URL_PATH}?plan={lists[0][0]['id']}", mute_button=self._person_user(person) is not None)
+        for service in self.target_services(REMIND_ASSIGNED, [person], {}):
+            domain, _, name = service.partition(".")
+            try:
+                await self.hass.services.async_call(domain, name, {"title": title, "message": message, "data": data}, blocking=False)
+            except Exception as err:  # noqa: BLE001 - one missing phone must not stop the others
+                _LOGGER.warning("Could not send the store nudge for %s through %s: %s", zone, service, err)
+
+    async def _mute_store(self, zone: str, user_id: str | None) -> None:
+        """*Not today* tapped on a nudge: no more for that person at that store until midnight."""
+        person = self.person_for_user(user_id)
+        if person is None or zone not in self._store_zones:
+            return
+        async with self._nudge_lock:
+            now = dt_util.utcnow()
+            quiet = await self.db.get_meta(NUDGES_META, {}) or {}
+            await self.db.set_meta(NUDGES_META, quieted(quiet, person, zone, end_of_day(now.astimezone(self.tz)), now))
 
     def recipe_url(self, slug: str | None) -> str | None:
         return self.mealie.recipe_url(slug) if self.mealie and slug else None
@@ -719,6 +902,10 @@ class TaskDragonCoordinator:
             await self._send_reminders()
         except Exception:  # noqa: BLE001 - a failing reminder round must not stop the next one
             _LOGGER.exception("TaskDragon reminders failed")
+        try:
+            await self._send_use_by()
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("TaskDragon use-by reminders failed")
 
     async def _shift_tick(self, now: datetime) -> None:
         try:
@@ -797,7 +984,8 @@ class TaskDragonCoordinator:
         if self._shutting_down:
             return
         self._rules = await self.db.list_snooze_rules()
-        entities: set[str] = set(self.maintenance.watched_entities())
+        self._store_zones = {zone for plan in await self.db.list_plans() if (zone := plan_zone(plan))}
+        entities: set[str] = set(self.maintenance.watched_entities()) | self._store_zones
         for rule in self._rules:
             entities.update(self._rule_entities(rule))
         if self._state_unsub is not None:
@@ -825,6 +1013,7 @@ class TaskDragonCoordinator:
         new_state = new.state if new else None
         # Maintenance also cares about attribute-only changes (e.g. a thermostat's hvac_action).
         self.maintenance.handle_state(entity_id, old, new)
+        self._on_zone_event(entity_id, old, new)
         if old_state == new_state:
             return
         to_wake: list[tuple[str, str]] = []

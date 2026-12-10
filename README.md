@@ -75,7 +75,9 @@ TaskDragon is a Home Assistant custom integration plus a dashboard card and side
 
 - A compact **aisle grid** (Produce, Meat, Dairy, Spices/Pantry…) that merges duplicates and units, with a frequently-bought drawer.
 - A **pantry** with In stock / Low / Out. Going low can push the item (or a batch recipe's raw ingredients) to the list, or create a "make a new batch" chore.
+- **Use-by dates** put what's about to go off at the top of the pantry, one tap from the recipes that use it, with an optional daily reminder.
 - **Two-way Mealie shopping-list sync**: adds, check-offs, edits and deletes propagate both ways.
+- **Store reminders**: give a list a store (a Home Assistant zone), and whoever arrives there gets what's left on it on their phone.
 
 ### Mealie recipe browser
 

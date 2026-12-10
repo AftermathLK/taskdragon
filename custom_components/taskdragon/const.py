@@ -8,7 +8,7 @@ can be unit tested without a Home Assistant installation.
 from __future__ import annotations
 
 DOMAIN = "taskdragon"
-VERSION = "1.6.0"
+VERSION = "1.6.4"
 
 DB_FILENAME = "taskdragon.db"
 
@@ -28,6 +28,7 @@ EVENT_TASK_UNSNOOZED = "taskdragon_task_unsnoozed"
 EVENT_PANTRY_LOW = "taskdragon_pantry_low"
 EVENT_BARCODE_ACTION = "taskdragon_barcode_action"
 EVENT_PRICE_ALERT = "taskdragon_price_alert"
+EVENT_STORE_ARRIVAL = "taskdragon_store_arrival"
 SIGNAL_UPDATED = "taskdragon_updated_signal"
 SIGNAL_PLAN_ADDED = "taskdragon_plan_added"
 SIGNAL_PLAN_REMOVED = "taskdragon_plan_removed"
@@ -97,6 +98,11 @@ STATUSES = (
     STATUS_BLOCKED,
 )
 OPEN_STATUSES = (STATUS_NEEDS_ACTION, STATUS_IN_PROCESS)
+
+# Extras for phone notifications on Android: a channel of their own that makes a sound, pushed even
+# while the phone sleeps. Without them they land in the app's "General" channel, which is easy to
+# have silenced. iPhones ignore these.
+ANDROID_ALERT = {"channel": "TaskDragon reminders", "importance": "high", "priority": "high"}
 
 PRIORITIES = ("none", "low", "medium", "high", "urgent")
 PRIORITY_RANK = {name: index for index, name in enumerate(PRIORITIES)}

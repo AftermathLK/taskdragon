@@ -7,7 +7,7 @@ left out, the same boundary the native to-do entities keep.
 * Tasks: open top-level tasks of quick lists, chore plans and projects that are
   due today or overdue, in total and per household member they are assigned to.
 * Maintenance: overdue, due-soon and triggered tasks.
-* Pantry: items marked low or out.
+* Pantry: items marked low or out, and items to use up soon.
 * Water softeners: the learned salt model (level, days until the refill warning
   and until empty).
 """
@@ -33,6 +33,7 @@ from .const import (
     STOCK_OUT,
 )
 from .database import MOBJECTS
+from .use_by import use_soon
 
 TASK_ARCHETYPES = (ARCHETYPE_QUICK, ARCHETYPE_DAILY, ARCHETYPE_PROJECTS)
 OPEN_TASK_STATUSES = (STATUS_NEEDS_ACTION, STATUS_IN_PROCESS, STATUS_BLOCKED)
@@ -59,7 +60,8 @@ async def household_snapshot(db: Any, planner: Any, maintenance: Any, household:
     ``maintenance`` is the :class:`~.maintenance_manager.MaintenanceManager`;
     ``household`` the person entities that get a "tasks left" sensor.
     """
-    today = planner.today().isoformat()
+    day = planner.today()
+    today = day.isoformat()
     plans = [plan for plan in await db.list_plans() if counts_toward_stats(plan)]
     names = {plan["id"]: plan["name"] for plan in plans}
     by_kind: dict[str, list[str]] = {}
@@ -93,13 +95,23 @@ async def household_snapshot(db: Any, planner: Any, maintenance: Any, household:
         {k: row.get(k) for k in ("code", "name", "object_name", "plan", "status", "countdown", "due")} for row in attention[:LIST_LIMIT]
     ]
 
-    pantry = {"low": 0, "out": 0, "items": []}
+    pantry = {"low": 0, "out": 0, "items": [], "use_soon": 0, "past_use_by": 0, "use_soon_items": []}
+    stocked: list[dict[str, Any]] = []
     for plan_id in by_kind.get(ARCHETYPE_PANTRY, []):
-        for item in await db.list_pantry(plan_id):
+        items = await db.list_pantry(plan_id)
+        stocked.extend(items)
+        for item in items:
             if item["stock_state"] in (STOCK_LOW, STOCK_OUT):
                 pantry["low" if item["stock_state"] == STOCK_LOW else "out"] += 1
                 if len(pantry["items"]) < LIST_LIMIT:
                     pantry["items"].append({"name": item["name"], "state": item["stock_state"], "plan": names.get(plan_id)})
+
+    expiring = use_soon(stocked, day)
+    pantry["use_soon"] = len(expiring)
+    pantry["past_use_by"] = sum(left < 0 for _item, left in expiring)
+    pantry["use_soon_items"] = [
+        {"name": item["name"], "use_by": item["use_by"], "days_left": left, "plan": names.get(item["plan_id"])} for item, left in expiring[:LIST_LIMIT]
+    ]
 
     softeners: dict[str, dict[str, Any]] = {}
     if maint_plans:

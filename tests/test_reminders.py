@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
 import pytest
 
@@ -50,6 +50,37 @@ def test_when_a_reminder_goes_out() -> None:
     assert r.reminder_state({**base, "remind_target": None}, local(2026, 10, 27, 9, 5), TZ) == r.NONE
 
 
+def test_an_unfinished_repeating_task_comes_round_again() -> None:
+    # Monday to Thursday at 07:00; Tuesday the 27th was never ticked off.
+    task = {"remind_target": "assigned", "remind_time": "07:00", "due_date": "2026-10-27", "reminded_for": "2026-10-27", "recurrence_mode": "calendar", "recurrence_rule": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH"}
+    assert r.reminder_state(task, local(2026, 10, 27, 9, 0), TZ) == r.NONE
+    assert r.reminder_state(task, local(2026, 10, 28, 6, 59), TZ) == r.WAIT
+    assert r.reminder_state(task, local(2026, 10, 28, 7, 0), TZ) == r.SEND, "Wednesday, even though Tuesday's is still open"
+    assert r.occurrence_date(task, date(2026, 10, 28)) == date(2026, 10, 28)
+    wednesday = {**task, "reminded_for": "2026-10-28"}
+    assert r.reminder_state(wednesday, local(2026, 10, 28, 8, 0), TZ) == r.NONE, "once a day"
+    assert r.reminder_state({**task, "reminded_for": "2026-10-29"}, local(2026, 10, 31, 7, 0), TZ) == r.NONE, "not on Saturday"
+    # A due time keeps its time of day; every-other-week rules stay on their own weeks.
+    timed = {**task, "remind_time": None, "due_datetime": local(2026, 10, 27, 14, 30).isoformat()}
+    assert r.reminder_moment(timed, TZ, date(2026, 10, 28)) == local(2026, 10, 28, 14, 30)
+    fortnight = {**task, "recurrence_rule": "FREQ=WEEKLY;INTERVAL=2;BYDAY=TU", "extra": {"recurrence_anchor": "2026-10-13"}}
+    assert r.occurrence_date(fortnight, date(2026, 11, 3)) == date(2026, 10, 27)
+    assert r.occurrence_date(fortnight, date(2026, 11, 10)) == date(2026, 11, 10)
+    # Everything else is announced for its due date only.
+    for other in ({"recurrence_mode": "none"}, {"recurrence_mode": "rolling"}, {"recurrence_rule": "FREQ=SECONDLY"}):
+        assert r.occurrence_date({**task, **other}, date(2026, 10, 28)) == date(2026, 10, 27)
+    assert r.occurrence_date(task, date(2026, 10, 26)) == date(2026, 10, 27), "not due yet"
+
+
+def test_a_phone_confirming_a_reminder() -> None:
+    data = r.notification_data("abc123", "/taskdragon?task=abc123")
+    assert r.confirmed_uid(data) == "abc123"
+    for other in ({}, {"tag": "frigate-front_door"}, {"tag": "taskdragon-store-costco"}, {"tag": "taskdragon-task-"}, {"tag": None}):
+        assert r.confirmed_uid(other) is None
+    assert data["importance"] == data["priority"] == "high" and data["channel"] == "TaskDragon reminders", "not in Android's silent-able General channel"
+    assert "ttl" not in data, "ttl 0 would drop it for a phone that's out of reach"
+
+
 def test_message_and_buttons() -> None:
     task = {"summary": "Make shakes", "due_date": "2026-10-27", "due_datetime": local(2026, 10, 27, 7, 30).isoformat(), "recurrence_label": "Weekly on Sat"}
     title, message = r.reminder_text(task, "Daily Chores", TZ)
@@ -84,6 +115,37 @@ async def test_reminders_are_sent_once_per_occurrence(planner, clock) -> None:
     board = await planner.get_board(actor=ALEX)
     row = next(t for t in board["tasks"] if t["uid"] == task["uid"])
     assert "reminded_for" not in row and row["remind_time"] == "18:00"
+
+
+async def test_a_missed_day_does_not_silence_a_repeating_task(planner, clock) -> None:
+    chores = await plan_by_name(planner, "Daily Chores")
+    task = await planner.save_task(
+        {"plan_id": chores["id"], "summary": "Shake out of the freezer", "due_date": "2026-10-27", "remind_target": "assigned", "remind_time": "18:00", "recurrence_mode": "calendar", "recurrence_rule": "FREQ=DAILY"},
+        ALEX,
+    )
+    for day in (27, 28, 29):  # never ticked off
+        clock.set_local(2026, 10, day, 17, 59)
+        await planner.process_rollover()
+        assert await planner.due_reminders() == []
+        clock.set_local(2026, 10, day, 18, 0)
+        due = await planner.due_reminders()
+        assert [(t["uid"], t["due_date"], t["remind_for"]) for t in due] == [(task["uid"], "2026-10-27", f"2026-10-{day}")]
+        await planner.mark_reminded(task["uid"], due[0]["remind_for"])
+        assert await planner.due_reminders() == []
+    # Saving it unchanged doesn't restart today's reminder; moving it to a time already gone skips today.
+    again = await planner.save_task({"uid": task["uid"], "remind_time": "18:00"}, ALEX)
+    assert again["reminded_for"] == "2026-10-29"
+    moved = await planner.save_task({"uid": task["uid"], "remind_time": "17:00"}, ALEX)
+    assert moved["reminded_for"] == "2026-10-29"
+    # Home Assistant was off at the time: that day's is dropped, the next one isn't.
+    clock.set_local(2026, 10, 30, 23, 30)
+    assert await planner.due_reminders() == []
+    assert (await planner.db.get_task(task["uid"]))["reminded_for"] == "2026-10-30"
+    clock.set_local(2026, 10, 31, 17, 0)
+    assert len(await planner.due_reminders()) == 1
+    # Ticked off: quiet until it's due again.
+    await planner.set_completed(task["uid"], True, ALEX)
+    assert await planner.due_reminders() == []
 
 
 async def test_late_and_finished_tasks_send_nothing(planner, clock) -> None:

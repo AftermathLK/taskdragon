@@ -555,6 +555,12 @@ ALTER TABLE hoard_items ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1;
 """
 
 
+# 1.6.4: a use-by date on pantry items.
+SCHEMA_V8 = """
+ALTER TABLE pantry_items ADD COLUMN use_by TEXT;
+"""
+
+
 async def _migrate_v3_data(conn: aiosqlite.Connection) -> None:
     """Move 1.1 "home maintenance" list items into the asset model.
 
@@ -676,6 +682,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     (SCHEMA_V5, None),
     (SCHEMA_V6, None),
     (SCHEMA_V7, None),
+    (SCHEMA_V8, None),
 )
 # The first schema that portable backups (backup_manager.py) were written with.
 PORTABLE_MIN_SCHEMA = 4
@@ -788,7 +795,7 @@ PANTRY = _Table(
     (
         "id", "plan_id", "name", "category", "stock_state", "quantity", "is_batch",
         "mealie_recipe_slug", "ingredients", "low_action", "notes", "position",
-        "last_restocked_at", "last_low_at", "created_at", "updated_at",
+        "last_restocked_at", "last_low_at", "use_by", "created_at", "updated_at",
     ),
     json_fields=("ingredients",),
     bool_fields=("is_batch",),
@@ -1791,12 +1798,15 @@ class TaskDragonDB:
         return [TASKS.decode(row) for row in rows]
 
     async def reminder_candidates(self, today_iso: str) -> list[dict[str, Any]]:
-        """Open top-level tasks with a phone reminder whose due date has come and that weren't reminded for it."""
+        """Open top-level tasks with a phone reminder whose due date has come and that may not be reminded for yet.
+
+        A calendar-repeating task stays a candidate after its due date was announced, because it comes round again.
+        """
         rows = await self._fetchall(
             "SELECT * FROM tasks WHERE remind_target IS NOT NULL AND parent_uid IS NULL "
             "AND status IN ('needs_action', 'in_process') AND due_date IS NOT NULL AND due_date <= ? "
-            "AND (reminded_for IS NULL OR reminded_for != due_date)",
-            (today_iso,),
+            "AND (reminded_for IS NULL OR reminded_for != due_date OR (recurrence_mode = 'calendar' AND due_date < ?))",
+            (today_iso, today_iso),
         )
         return [TASKS.decode(row) for row in rows]
 
