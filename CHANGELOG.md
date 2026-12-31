@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.8 (2026-12-30)
+
+- **Who did what.** A new view in the **⋮** menu shows what each person finished in a week or a month: how many, their share, roughly how much time it took and what they did most. Arrows take you back to earlier weeks and months. It counts chores, to-dos, projects and maintenance on household lists, for whoever ticked them off. A checklist counts once, with its task. Private lists, wishlists, shopping and packing are never included.
+- The time comes from **Takes about (minutes)** in a task, and from the duration you enter when completing maintenance.
+
+The database gains two columns when you update, so that the numbers stay the same after finished tasks are cleared away. Going back to 1.6.7 keeps working, but backups made with 1.6.8 can only be restored in 1.6.8 or later.
+
 ## 1.6.7 (2026-12-30)
 
 - **Remind me ahead of time.** A phone reminder can also go out 1 day to 2 months before the due date, at the same time of day (*Also remind* in the task editor). The reminder on the due date still follows. Handy for registrations, renewals and anything you need to start early. A repeating task you finished comes back on the list on the day of its early reminder, so you can do it then and tick it off.

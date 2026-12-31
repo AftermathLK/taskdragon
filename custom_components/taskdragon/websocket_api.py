@@ -62,8 +62,10 @@ from .const import (
     VERSION,
 )
 from .coordinator import TaskDragonCoordinator
+from .household_stats import who_did_what
 from .mealie_client import MealieError
 from .planner import Actor, PlannerError
+from .timeutil import parse_date
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -210,6 +212,7 @@ def async_register(hass: HomeAssistant) -> None:
         ws_item_history,
         ws_delete_history_item,
         ws_task_history,
+        ws_who_did_what,
         ws_save_plan,
         ws_delete_plan,
         ws_delete_private_plan,
@@ -469,6 +472,23 @@ async def ws_unsnooze(hass, connection, msg, coordinator, actor):
 )
 async def ws_task_history(hass, connection, msg, coordinator, actor):
     return await coordinator.planner.task_history(msg["uid"], msg["limit"])
+
+
+@_command({vol.Required("type"): "taskdragon/who_did_what", vol.Required("start"): _text(10), vol.Required("end"): _text(10)})
+async def ws_who_did_what(hass, connection, msg, coordinator, actor):
+    # Household plans only, which every user can open anyway.
+    start, end = parse_date(msg["start"]), parse_date(msg["end"])
+    if start is None or end is None or not 0 <= (end - start).days <= 366:
+        raise PlannerError("invalid", "Pick a start and end date up to a year apart")
+    people = coordinator.people_info()
+    return await who_did_what(
+        coordinator.db,
+        coordinator.planner,
+        start,
+        end,
+        household=[p["entity_id"] for p in people],
+        user_people={p["user_id"]: p["entity_id"] for p in people if p.get("user_id")},
+    )
 
 
 @_command(

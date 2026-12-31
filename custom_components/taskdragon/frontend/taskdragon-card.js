@@ -14,7 +14,7 @@
  * inject markup or script into the dashboard.
  */
 
-const TD_VERSION = "1.6.7";
+const TD_VERSION = "1.6.8";
 
 /* The TaskDragon emblem (an ouroboros dragon) as a Home Assistant icon set, so
  * `taskdragon:dragon` works in the sidebar, in <ha-icon> and in this card. */
@@ -1201,6 +1201,17 @@ button.link:hover { background: color-mix(in srgb, var(--td-accent) 10%, transpa
 .task-row.swipe-left::before { right: 14px; }
 .task-row.swipe-armed::before { font-size: .95rem; }
 .icon-btn.on { color: var(--td-on-tonal); background: var(--td-tonal); }
+.who-nav { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-bottom: 8px; }
+.who-step { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.dialog .who-row + .hint { margin-top: 14px; }
+.who-when { min-width: 118px; text-align: center; font-weight: 500; }
+.who-when small { display: block; color: var(--td-muted); font-size: .75rem; font-weight: 400; }
+.who-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; align-items: center; padding: 10px 0; }
+.who-row + .who-row { border-top: 1px solid color-mix(in srgb, var(--td-text) 10%, transparent); }
+.who-line { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.who-line b { font-weight: 500; flex: 1 1 auto; }
+.who-row .progress > span { background: var(--td-accent); }
+.who-row .lastdone { margin-top: 4px; overflow-wrap: anywhere; }
 .remind-row { display: grid; grid-template-columns: minmax(0, 1fr) 124px; gap: 10px; align-items: end; }
 .remind-row .remind-early { grid-column: 1 / -1; }
 .remind-hint { margin-top: -4px; }
@@ -1993,6 +2004,7 @@ class TaskDragonCard extends HTMLElement {
       <button data-action="categories"><ha-icon icon="mdi:eye-settings-outline"></ha-icon>Manage categories / hidden</button>
       ${this._board.mealie?.enabled ? html`<button data-action="r-open-browser"><ha-icon icon="mdi:book-open-page-variant-outline"></ha-icon>Browse recipes</button>
       <button data-action="mealie-sync"><ha-icon icon="mdi:sync"></ha-icon>Sync Mealie now</button>` : ""}
+      <button data-action="who"><ha-icon icon="mdi:account-check-outline"></ha-icon>Who did what</button>
       <button data-action="refresh"><ha-icon icon="mdi:refresh"></ha-icon>Refresh</button>
       <button data-action="b-open-settings"><ha-icon icon="mdi:cog-outline"></ha-icon>Settings &amp; backups</button>
     </div>`;
@@ -6574,6 +6586,7 @@ class TaskDragonCard extends HTMLElement {
       snooze: () => this._snoozeDialogHtml(d),
       plan: () => this._planDialogHtml(d),
       categories: () => this._categoriesHtml(),
+      who: () => this._whoHtml(d),
       promote: () => this._promoteHtml(d),
       trip: () => this._tripDialogHtml(d),
       pantry: () => this._pantryDialogHtml(d),
@@ -6960,6 +6973,86 @@ class TaskDragonCard extends HTMLElement {
     )}</select><span class="lastdone">${zones.length
       ? "Whoever arrives there gets what's left on this list on their phone."
       : "To be reminded when you arrive at a store, first add it as a zone in Home Assistant (Settings → Areas, labels & zones)."}</span></label>`;
+  }
+
+  /* ---------------- Who did what ---------------- */
+
+  /** The first day of the week as in Home Assistant's profile settings (0 = Sunday). */
+  _firstWeekday() {
+    const locale = this._hass?.locale || {};
+    const picked = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"].indexOf(locale.first_weekday);
+    if (picked >= 0) return picked;
+    try {
+      const info = new Intl.Locale(locale.language || navigator.language);
+      return ((info.getWeekInfo?.() || info.weekInfo)?.firstDay ?? 1) % 7;
+    } catch (_err) {
+      return 1;
+    }
+  }
+
+  /** First and last day of the week or month that is `offset` periods from the current one. */
+  _whoRange(period, offset) {
+    const today = this._today();
+    if (period === "week") {
+      const back = (new Date(parseDay(today)).getUTCDay() - this._firstWeekday() + 7) % 7;
+      const start = addDays(today, 7 * offset - back);
+      return [start, addDays(start, 6)];
+    }
+    const [year, month] = today.split("-").map(Number);
+    const first = (n) => new Date(Date.UTC(year, month - 1 + n, 1)).toISOString().slice(0, 10);
+    return [first(offset), addDays(first(offset + 1), -1)];
+  }
+
+  async _whoLoad(changes = {}) {
+    const d = this._dialog;
+    if (d?.kind !== "who") return;
+    Object.assign(d, changes);
+    const [start, end] = this._whoRange(d.period, d.offset);
+    d.start = start;
+    d.end = end;
+    this._renderDialog();
+    let data = null;
+    let error = null;
+    try {
+      data = await this._store.call({ type: "taskdragon/who_did_what", start, end });
+    } catch (err) {
+      error = err.message || String(err);
+    }
+    // Another period was picked, or the dialog closed, while this one was loading.
+    if (this._dialog !== d || d.start !== start || d.end !== end) return;
+    Object.assign(d, { data, error });
+    this._renderDialog();
+  }
+
+  _whoHtml(d) {
+    const week = d.period === "week";
+    const range = week ? dateRange(d.start, d.end) : new Date(parseDay(d.start)).toLocaleDateString([], { month: "long", year: "numeric", timeZone: "UTC" });
+    const recent = { 0: week ? "This week" : "This month", "-1": week ? "Last week" : "Last month" }[d.offset];
+    const minutes = (n) => (n < 60 ? `${n} min` : `${Math.floor(n / 60)} h${n % 60 ? ` ${n % 60} min` : ""}`);
+    const data = d.data;
+    const row = (who) => {
+      const person = who.person ? this._idx.people.get(who.person) || { entity_id: who.person, name: who.name || this._person(who.person).name } : { entity_id: who.name || "?", name: who.name || "Someone" };
+      const share = data.count ? Math.round((who.count / data.count) * 100) : 0;
+      const chores = who.chores.map((c) => (c.count > 1 ? `${c.summary} ×${c.count}` : c.summary)).join(", ");
+      return html`<div class="who-row">${this._avatar(person, "lg")}<div>
+        <div class="who-line"><b>${person.name}</b><span>${who.count} done${who.count ? ` · ${share}%` : ""}</span>${who.minutes ? html`<span class="lastdone">about ${minutes(who.minutes)}</span>` : ""}</div>
+        <span class="progress wide" aria-hidden="true"><span style="width:${share}%"></span></span>
+        ${chores ? html`<div class="lastdone">${chores}${who.more ? ` and ${who.more} more` : ""}</div>` : ""}
+      </div></div>`;
+    };
+    return html`<h2><span class="grow">Who did what</span>${this._closeButton()}</h2>
+      <div class="who-nav">
+        <span class="seg" role="group" aria-label="Period">${[["week", "Week"], ["month", "Month"]].map(
+          ([key, label]) => html`<button type="button" class="${d.period === key ? "on" : ""}" data-action="who-period" data-id="${key}" aria-pressed="${d.period === key}">${label}</button>`,
+        )}</span>
+        <span class="who-step"><button type="button" class="icon-btn" data-action="who-step" data-dir="-1" title="Earlier" aria-label="Earlier"><ha-icon icon="mdi:chevron-left"></ha-icon></button>
+        <span class="who-when" aria-live="polite">${recent || range}${recent ? html`<small>${range}</small>` : ""}</span>
+        <button type="button" class="icon-btn" data-action="who-step" data-dir="1" ${d.offset >= 0 ? html`disabled` : ""} title="Later" aria-label="Later"><ha-icon icon="mdi:chevron-right"></ha-icon></button></span>
+      </div>
+      ${d.error ? html`<div class="empty">${d.error}</div>` : !data ? html`<div class="empty">Loading…</div>` : html`${data.count ? data.people.map(row) : html`<div class="empty">${d.offset ? `Nothing was finished that ${d.period}.` : `Nothing finished yet this ${d.period}.`}</div>`}
+        ${data.automatic ? html`<p class="hint">${data.automatic} more ${data.automatic === 1 ? "was" : "were"} finished by automations.</p>` : ""}
+        ${data.count && data.timed < data.count ? html`<p class="hint">Time covers ${data.timed} of ${data.count}. Fill in “Takes about” in a task, or the duration when you complete maintenance, to count the rest.</p>` : ""}`}
+      <p class="hint">Finished chores, to-dos, projects and maintenance on household lists, for whoever ticked them off. Private lists, shopping and packing aren't counted.</p>`;
   }
 
   _categoriesHtml() {
@@ -8510,6 +8603,13 @@ class TaskDragonCard extends HTMLElement {
         return this._promoteRecurring();
 
       /* Categories */
+      case "who":
+        this._openDialog({ kind: "who", period: "week", offset: 0, data: null, error: null });
+        return this._whoLoad();
+      case "who-period":
+        return this._whoLoad({ period: el.dataset.id, offset: 0 });
+      case "who-step":
+        return this._whoLoad({ offset: Math.min(0, this._dialog.offset + Number(el.dataset.dir)) });
       case "categories":
         return this._openDialog({ kind: "categories" });
       case "tab-visibility": {

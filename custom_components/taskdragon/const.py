@@ -8,7 +8,7 @@ can be unit tested without a Home Assistant installation.
 from __future__ import annotations
 
 DOMAIN = "taskdragon"
-VERSION = "1.6.7"
+VERSION = "1.6.8"
 
 DB_FILENAME = "taskdragon.db"
 

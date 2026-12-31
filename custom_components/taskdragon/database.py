@@ -568,6 +568,17 @@ ALTER TABLE tasks ADD COLUMN early_reminded_for TEXT;
 """
 
 
+# 1.6.8: the completion log keeps a task's estimate and whether it was a checklist item, because
+# finished tasks get cleared away and "Who did what" must not change when they are.
+SCHEMA_V10 = """
+ALTER TABLE completion_logs ADD COLUMN minutes INTEGER;
+ALTER TABLE completion_logs ADD COLUMN parent_uid TEXT;
+UPDATE completion_logs SET
+    minutes = (SELECT estimated_minutes FROM tasks WHERE tasks.uid = completion_logs.task_uid),
+    parent_uid = (SELECT parent_uid FROM tasks WHERE tasks.uid = completion_logs.task_uid);
+"""
+
+
 async def _migrate_v3_data(conn: aiosqlite.Connection) -> None:
     """Move 1.1 "home maintenance" list items into the asset model.
 
@@ -691,6 +702,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     (SCHEMA_V7, None),
     (SCHEMA_V8, None),
     (SCHEMA_V9, None),
+    (SCHEMA_V10, None),
 )
 # The first schema that portable backups (backup_manager.py) were written with.
 PORTABLE_MIN_SCHEMA = 4
@@ -1922,9 +1934,9 @@ class TaskDragonDB:
         completed_at: str,
     ) -> int:
         cursor = await self.conn.execute(
-            "INSERT INTO completion_logs (task_uid, plan_id, summary, person_entity_id, user_id, user_name, completed_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (task["uid"], task["plan_id"], task["summary"], person_entity_id, user_id, user_name, completed_at),
+            "INSERT INTO completion_logs (task_uid, plan_id, summary, person_entity_id, user_id, user_name, completed_at, minutes, parent_uid) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (task["uid"], task["plan_id"], task["summary"], person_entity_id, user_id, user_name, completed_at, task["estimated_minutes"], task["parent_uid"]),
         )
         return int(cursor.lastrowid)
 
@@ -1949,6 +1961,41 @@ class TaskDragonDB:
     async def completion_history(self, uid: str, limit: int = 20) -> list[dict[str, Any]]:
         rows = await self._fetchall(
             "SELECT * FROM completion_logs WHERE task_uid = ? ORDER BY completed_at DESC LIMIT ?", (uid, limit)
+        )
+        return [dict(row) for row in rows]
+
+    async def finished_tasks(self, plan_ids: Sequence[str], start_iso: str, end_iso: str) -> list[dict[str, Any]]:
+        """Completions on these plans from ``start_iso`` until before ``end_iso``, oldest first, without checklist items.
+
+        ``minutes`` is the estimate the task had, or has now if it had none. The task is also asked whether it's
+        a checklist item, for history restored from a backup that doesn't say (made before 1.6.8).
+        """
+        if not plan_ids:
+            return []
+        rows = await self._fetchall(
+            "SELECT l.summary, l.person_entity_id, l.user_id, l.user_name, COALESCE(l.minutes, t.estimated_minutes) AS minutes "
+            "FROM completion_logs l LEFT JOIN tasks t ON t.uid = l.task_uid "
+            "WHERE COALESCE(l.parent_uid, t.parent_uid) IS NULL AND l.completed_at >= ? AND l.completed_at < ? AND l.plan_id IN (" + _marks(len(plan_ids)) + ") "
+            "ORDER BY l.completed_at, l.id",
+            (start_iso, end_iso, *plan_ids),
+        )
+        return [dict(row) for row in rows]
+
+    async def finished_maintenance(self, plan_ids: Sequence[str], first_iso: str, last_iso: str) -> list[dict[str, Any]]:
+        """Maintenance completions on these plans, without tasks a recovered sensor completed by itself.
+
+        ``occurred_at`` is stored in whatever time zone it was given in, so this compares its date
+        only and may return rows just outside the range: check ``occurred_at`` before using one.
+        """
+        if not plan_ids:
+            return []
+        rows = await self._fetchall(
+            "SELECT o.name || ': ' || t.name AS summary, e.person_entity_id, e.user_id, e.user_name, e.duration_minutes AS minutes, e.occurred_at "
+            "FROM maint_events e JOIN maint_tasks t ON t.id = e.task_id JOIN maint_objects o ON o.id = t.object_id "
+            "WHERE e.kind = 'completed' AND COALESCE(e.method, '') != 'auto_recovery' "
+            "AND substr(e.occurred_at, 1, 10) >= ? AND substr(e.occurred_at, 1, 10) <= ? "
+            "AND e.plan_id IN (" + _marks(len(plan_ids)) + ") ORDER BY e.occurred_at, e.id",
+            (first_iso, last_iso, *plan_ids),
         )
         return [dict(row) for row in rows]
 

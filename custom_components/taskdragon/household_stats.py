@@ -1,4 +1,5 @@
-"""Household counts behind the native ``sensor.*`` and ``binary_sensor.*`` entities (pure logic).
+"""Household counts behind the native ``sensor.*`` and ``binary_sensor.*`` entities, and the card's
+*Who did what* summary (pure logic).
 
 Sensor state and attributes are readable by every Home Assistant user, so only
 household plans count: private plans, wishlists (secret gifts) and templates are
@@ -10,11 +11,14 @@ left out, the same boundary the native to-do entities keep.
 * Pantry: items marked low or out, and items to use up soon.
 * Water softeners: the learned salt model (level, days until the refill warning
   and until empty).
+
+*Who did what* (:func:`who_did_what`) keeps the same boundary, whoever opens it.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from .const import (
@@ -33,10 +37,12 @@ from .const import (
     STOCK_OUT,
 )
 from .database import MOBJECTS
+from .timeutil import parse_datetime, to_utc_iso
 from .use_by import use_soon
 
 TASK_ARCHETYPES = (ARCHETYPE_QUICK, ARCHETYPE_DAILY, ARCHETYPE_PROJECTS)
 OPEN_TASK_STATUSES = (STATUS_NEEDS_ACTION, STATUS_IN_PROCESS, STATUS_BLOCKED)
+TOP_CHORES = 3  # per person in "Who did what"
 LIST_LIMIT = 20  # items listed in an attribute; the state always has the full count
 SALT_KEYS = ("known", "level", "label", "days_until_refill", "days_until_empty", "below_warning", "confidence", "daily_use", "unit")
 
@@ -133,4 +139,63 @@ async def household_snapshot(db: Any, planner: Any, maintenance: Any, household:
         "maintenance": maint,
         "pantry": pantry,
         "softeners": softeners,
+    }
+
+
+async def who_did_what(
+    db: Any, planner: Any, start: date, end: date, *, household: Sequence[str], user_people: Mapping[str, str]
+) -> dict[str, Any]:
+    """What each person finished from ``start`` through ``end``: how much, how long it takes and which chores most.
+
+    Counts quick lists, chores, projects and maintenance on household plans, for whoever ticked them
+    off. Shopping and packing items are left out (thirty groceries aren't thirty chores), and a
+    checklist counts once, with its task. ``household`` people are listed even with nothing done.
+    ``user_people`` maps user ids to person entities, for completions from before a user had a person.
+    ``automatic`` is what no person did: automations and Mealie.
+    """
+    plans = [plan for plan in await db.list_plans(include_archived=True) if counts_toward_stats(plan)]
+    hour = time(planner.rollover_hour)
+    since = to_utc_iso(datetime.combine(start, hour, planner.tz))
+    until = to_utc_iso(datetime.combine(end + timedelta(days=1), hour, planner.tz))
+    rows = await db.finished_tasks([p["id"] for p in plans if p["archetype"] in TASK_ARCHETYPES], since, until)
+    margin = timedelta(days=1)
+    maintenance = await db.finished_maintenance(
+        [p["id"] for p in plans if p["archetype"] == ARCHETYPE_MAINTENANCE], (start - margin).isoformat(), (end + margin).isoformat()
+    )
+    for row in maintenance:
+        # Calendar days here: one logged for an earlier day is stored at midnight, before the rollover hour.
+        moment = parse_datetime(row["occurred_at"], planner.tz)
+        if moment is not None and start <= moment.astimezone(planner.tz).date() <= end:
+            rows.append(row)
+
+    def entry(person: str | None, name: str | None) -> dict[str, Any]:
+        return {"person": person, "name": name, "count": 0, "minutes": 0, "timed": 0, "chores": {}}
+
+    people: dict[str, dict[str, Any]] = {person: entry(person, None) for person in household}
+    automatic = 0
+    for row in rows:
+        person = row["person_entity_id"] or user_people.get(row["user_id"] or "")
+        if person is None and not row["user_id"]:
+            automatic += 1
+            continue
+        who = people.setdefault(person or f"user:{row['user_id']}", entry(person, None))
+        who["name"] = row["user_name"] or who["name"]
+        who["count"] += 1
+        if row["minutes"]:
+            who["minutes"] += int(row["minutes"])
+            who["timed"] += 1
+        chore = who["chores"].setdefault(str(row["summary"] or "").casefold(), {"summary": row["summary"], "count": 0})
+        chore["summary"] = row["summary"]
+        chore["count"] += 1
+    for who in people.values():
+        chores = sorted(who["chores"].values(), key=lambda c: (-c["count"], str(c["summary"]).casefold()))
+        who["chores"] = chores[:TOP_CHORES]
+        who["more"] = len(chores) - len(who["chores"])
+    return {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "people": sorted(people.values(), key=lambda who: (-who["count"], -who["minutes"])),
+        "count": sum(who["count"] for who in people.values()),
+        "timed": sum(who["timed"] for who in people.values()),
+        "automatic": automatic,
     }

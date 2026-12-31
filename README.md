@@ -66,6 +66,7 @@ TaskDragon is a Home Assistant custom integration plus a dashboard card and side
 - **Time-blocked chores** with calendar (RRULE) or rolling recurrence, streaks, and a rollover hour so late-night completions count for today.
 - **Phone reminders**: pick a phone from the list of companion-app devices (or "whoever it's assigned to") and a time. Each occurrence of a repeating chore pings that phone, with **Done** and **Snooze** buttons right on the notification.
 - **My Day** for whoever is signed in, and a **family split** for a wall tablet: a column per person plus the up-for-grabs pool with one-tap **Claim**. "Last done by Sam yesterday at 6:15 PM" on every recurring chore.
+- **Who did what** adds up what each person finished in a week or month, and roughly how long it took.
 - **Shift-aware chores** go each morning to whoever is off work, based on everyone's work calendar.
 - **Snooze until context**: until a time, next time I'm home, when we're all home, this weekend if it's not raining, or when any entity reaches a state. **Blocking dependencies** keep Task B blocked (and optionally hidden) until Task A is done.
 

@@ -33,12 +33,21 @@ Everyday tips:
 - Every completion and delete shows a 5-second **Undo**.
 - **Swipe** (on a phone or tablet): swipe a task right to tick it off or un-tick it, and left to clear it away. Short swipes spring back. A repeating task asks before it's deleted, because that deletes the whole series. With a mouse, finished one-off tasks have a **Clear** button (ⓧ) instead; **Clear N completed** at the bottom of a quick list clears them all.
 - **Search** is the magnifier in the header. It filters the current view as you type, and Escape (or the magnifier again) clears and closes it.
-- The ⋮ menu has bulk edit, category settings (sharing, and for administrators routing roles and which Mealie list a shopping plan syncs with), new categories, **Browse recipes** (with Mealie) and **Settings & backups** (keep-awake default for this device, the Open Food Facts switch, and backup / restore).
+- The ⋮ menu has bulk edit, category settings (sharing, and for administrators routing roles and which Mealie list a shopping plan syncs with), new categories, **Browse recipes** (with Mealie), **Who did what** and **Settings & backups** (keep-awake default for this device, the Open Food Facts switch, and backup / restore).
 - The **barcode** button in the header scans any barcode and sends you to the pantry item or part it belongs to (see Barcode scanning below).
 - The mic uses the browser's speech recognition where it's available (Chrome and Android). On iOS, use the keyboard's dictation button or the [voice automation](REFERENCE.md#voice-brain-dump-through-assist).
 
 <p align="center"><img src="images/packing-projects.webp" alt="Projects Kanban and trip packing" width="100%"></p>
 
+
+### Who did what
+
+**⋮ → Who did what** shows what each person finished in a week or a month: how many, their share of the total, about how much time that took and what they did most. The arrows go back to earlier weeks and months. Weeks start on the day set in your Home Assistant profile.
+
+- It counts finished chores, to-dos, projects and maintenance on household lists, for whoever ticked them off, not for whoever they were assigned to. A checklist counts once, when its task is finished.
+- Private lists, wishlists, shopping and packing aren't counted. What automations, Mealie or a recovered sensor finished isn't credited to anyone.
+- Time adds up **Takes about (minutes)** of each task, and the duration entered when maintenance was completed. Without those a chore still counts, only its time is missing.
+- Clearing finished tasks away doesn't change the numbers. Undoing a completion does.
 
 ## Recurrence
 
