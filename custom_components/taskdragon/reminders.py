@@ -42,6 +42,7 @@ STALE_AFTER = timedelta(hours=6)
 BUCKET_TIMES = {"morning": time(8), "afternoon": time(13), "evening": time(18), BUCKET_ANYTIME: time(9)}
 ACTION_DONE = "TASKDRAGON_DONE_"
 ACTION_SNOOZE = "TASKDRAGON_SNOOZE_"
+ACTION_MAINT_DONE = "TASKDRAGON_MAINT_DONE_"
 SNOOZE_MINUTES = 60
 # A reminder the phone hasn't confirmed is sent again this long after it first went out.
 RETRY_AFTER = (timedelta(minutes=2), timedelta(minutes=10))
@@ -191,6 +192,18 @@ def notification_data(uid: str, link: str) -> dict[str, Any]:
             {"action": f"{ACTION_SNOOZE}{uid}", "title": f"Snooze {SNOOZE_MINUTES} min"},
         ],
     }
+
+
+def maintenance_actions(task_id: str) -> list[dict[str, str]]:
+    """The button on a maintenance notification."""
+    return [{"action": f"{ACTION_MAINT_DONE}{task_id}", "title": "Done"}]
+
+
+def parse_maintenance_done(action: Any) -> str | None:
+    """The maintenance task whose Done button was tapped, or ``None`` for any other button."""
+    text = str(action or "")
+    task_id = text[len(ACTION_MAINT_DONE):] if text.startswith(ACTION_MAINT_DONE) else ""
+    return task_id if _UID_RE.match(task_id) else None
 
 
 def confirmed_uid(event_data: Mapping[str, Any]) -> str | None:

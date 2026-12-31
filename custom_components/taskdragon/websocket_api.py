@@ -199,6 +199,7 @@ def async_register(hass: HomeAssistant) -> None:
         ws_claim_task,
         ws_bulk_action,
         ws_clear_completed,
+        ws_skip_task,
         ws_snooze,
         ws_snooze_context,
         ws_unsnooze,
@@ -412,6 +413,16 @@ async def ws_bulk_action(hass, connection, msg, coordinator, actor):
 async def ws_clear_completed(hass, connection, msg, coordinator, actor):
     snapshot = await coordinator.planner.clear_completed(msg["plan_id"])
     return {"count": len(snapshot["tasks"]), "undo": coordinator.planner.stash_undo("tasks", snapshot, actor)}
+
+
+@_command(
+    {vol.Required("type"): "taskdragon/skip_task", vol.Required("uid"): ID, vol.Optional("due_date"): vol.Any(None, _text(10))},
+    guard=lambda m: {"tasks": [m["uid"]]},
+)
+async def ws_skip_task(hass, connection, msg, coordinator, actor):
+    result = await coordinator.planner.skip_occurrence(msg["uid"], msg.get("due_date"))
+    undo = result.pop("undo")
+    return {**result, "undo": coordinator.planner.stash_undo("skip", undo, actor) if undo else None}
 
 
 @_command(

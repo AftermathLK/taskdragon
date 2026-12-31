@@ -45,7 +45,7 @@ Everyday tips:
 - **Calendar** (`FREQ=DAILY`, `FREQ=WEEKLY;BYDAY=TU,FR`, `FREQ=MONTHLY;BYMONTHDAY=1`, or any daily, weekly, monthly or yearly RRULE built from `INTERVAL`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `COUNT` and `UNTIL`): the next due date is the next occurrence after both today and the current due date, so a late completion never schedules the next one in the past. *Monthly* on day 29, 30 or 31 means the last day of a month that's shorter.
 - **Rolling**: N days after the day you actually finished it.
 
-Completed recurring tasks stay checked until the rollover hour, then re-open, and their checklists reset with them. Streaks count consecutive on-time completions. Maintenance tasks have their own scheduling, described next.
+Completed recurring tasks stay checked until the rollover hour, then re-open, and their checklists reset with them. Streaks count consecutive on-time completions. **Skip** (next to Snooze) moves a repeating task on to its next date without logging it as done: the streak stays, its checklist starts over, and tasks that wait for it keep waiting. **Takes about (minutes)** in the task editor is used to share shift-aware chores fairly, and is how long a task with a due time lasts on the calendar. Maintenance tasks have their own scheduling, described next.
 
 ### Phone reminders
 
@@ -92,7 +92,7 @@ A maintenance plan opens on a five-number banner (**Objects · Tasks · Overdue 
   - **Runtime**: hours spent in a state, including attributes such as a thermostat's `hvac_action: heating`.
   - **Cycles**: N state changes with a debounce, for things like dishwasher runs. Restarts don't count as changes.
   - **Problem sensor**: a leak or problem sensor turning on. It can mark the task done automatically when the sensor recovers.
-- **Phone notification** (under *Who*) picks where the task's notifications go when it becomes Due soon, Overdue or Triggered: **whoever it's assigned to**, a **specific phone or tablet** (administrators can also pick any other `notify.*` service), or the notify service in the maintenance **Settings**, which is the default. Tapping the notification opens the task. An object's **zone** still holds them until someone is there.
+- **Phone notification** (under *Who*) picks where the task's notifications go when it becomes Due soon, Overdue or Triggered: **whoever it's assigned to**, a **specific phone or tablet** (administrators can also pick any other `notify.*` service), or the notify service in the maintenance **Settings**, which is the default. Tapping the notification opens the task, and its **Done** button completes it with its usual parts as whoever's phone it is (not for private or NFC-only tasks, and only while the task still needs doing). An object's **zone** still holds them until someone is there.
 - **When completed**, a task can take parts out of stock, rotate the assignee to the next person, and (if an administrator set it up) run a service such as `button.press` on a filter-reset button.
 - **Adaptive interval**: after each completion, answer *Too early*, *Just right* or *Too late*. TaskDragon blends an exponentially weighted average of your real intervals, a Weibull fit and 12-month seasonal factors into a suggestion. **Apply recommended interval** adopts it, and **Re-analyze** recomputes it.
 - **Complete** logs the date, who did it, duration, labor cost, the parts used, notes, the feedback and a photo. **Skip** records *Skipped* before the due date, or *Missed* once the task is overdue or triggered.

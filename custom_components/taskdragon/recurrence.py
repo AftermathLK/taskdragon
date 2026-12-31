@@ -184,6 +184,21 @@ def next_due_date(
     return None
 
 
+def date_after_skipping(
+    *, mode: str, rule: str | None, interval_days: int | None, current_due: date | None, anchor: date | None, today: date
+) -> date | None:
+    """Where a skipped occurrence moves to: the first date after it that hasn't gone by.
+
+    For an overdue daily task that is today, so skipping yesterday's doesn't take today's along.
+    """
+    due = current_due or today
+    if mode == RECURRENCE_ROLLING and interval_days:
+        return max(due, today) + timedelta(days=int(interval_days))
+    if mode == RECURRENCE_CALENDAR and rule:
+        return next_calendar_occurrence(rule, anchor or due, max(due, today - timedelta(days=1)))
+    return None
+
+
 def initial_due_date(
     *, mode: str, rule: str | None, interval_days: int | None, anchor: date | None, today: date
 ) -> date | None:

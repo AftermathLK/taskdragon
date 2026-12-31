@@ -142,6 +142,7 @@ from .reminders import (
     confirmed_uid,
     notification_data,
     parse_action,
+    parse_maintenance_done,
     reminder_text,
 )
 from .recipe_browser import RecipeBrowser
@@ -589,6 +590,10 @@ class TaskDragonCoordinator:
         zone = parse_mute(action)
         if zone is not None:
             self._spawn(self._mute_store(zone, event.context.user_id), "taskdragon_store_mute")
+            return
+        task_id = parse_maintenance_done(action)
+        if task_id is not None:
+            self._spawn(self.maintenance.complete_from_notification(task_id, event.context.user_id), "taskdragon_maintenance_done")
             return
         parsed = parse_action(action)
         if parsed is not None:

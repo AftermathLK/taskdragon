@@ -841,6 +841,12 @@ class Planner:
             restored = await self.restore(payload["tasks"])
             self._notify([trip["plan_id"]])
             return {"restored": restored, "trip_id": trip["id"]}
+        if kind == "skip":
+            task = await self.db.get_task(payload["uid"])
+            if task is None or not allowed(task["plan_id"]):
+                raise _not_found()
+            await self._unskip(payload)
+            return {"restored": [payload["uid"]]}
         handler = self.undo_handlers.get(kind)
         if handler is not None:
             return await handler(payload, actor)
@@ -1706,6 +1712,73 @@ class Planner:
         await self._resolve_blocking()
         self._notify({task["plan_id"], *acquired_plans})
         return {"task": await self._require_task(task["uid"]), "unblocked": [], "next_due": changes.get("due_date")}
+
+    async def skip_occurrence(self, uid: str, due_date: str | None = None) -> dict[str, Any]:
+        """Move a repeating task on to its next date without logging it as done.
+
+        ``due_date`` is the occurrence the user was looking at. When the task has moved on since (a double
+        tap, somebody else's phone), nothing changes and ``skipped`` is false. The streak stays as it is,
+        a checklist starts over, and whatever waits for this task keeps waiting.
+        """
+        await self._require_task(uid)
+        today = self.today()
+        async with self.db.transaction():
+            task = await self._require_task(uid)
+            if task["recurrence_mode"] == RECURRENCE_NONE:
+                raise PlannerError("invalid", "Only a repeating task can be skipped")
+            if task["status"] == STATUS_COMPLETED or (due_date and task["due_date"] != due_date):
+                return {"task": task, "skipped": False, "next_due": task["due_date"], "undo": None}
+            try:
+                next_due = recurrence.date_after_skipping(
+                    mode=task["recurrence_mode"],
+                    rule=task["recurrence_rule"],
+                    interval_days=task["recurrence_interval_days"],
+                    current_due=parse_date(task["due_date"]),
+                    anchor=parse_date((task.get("extra") or {}).get("recurrence_anchor")),
+                    today=today,
+                )
+            except ValueError as err:
+                raise PlannerError("invalid", f"Invalid recurrence rule: {err}") from err
+            if next_due is None:
+                raise PlannerError("invalid", "This was the last time it repeats, so there's nothing to skip to")
+            status = task["status"] if task["status"] != STATUS_SNOOZED else task["status_before_snooze"]
+            local_due = self._local_due(task)
+            changes: dict[str, Any] = {
+                "due_date": next_due.isoformat(),
+                "due_datetime": to_utc_iso(datetime.combine(next_due, local_due.timetz().replace(tzinfo=None), self.tz)) if local_due else None,
+                "status": STATUS_BLOCKED if status == STATUS_BLOCKED else STATUS_NEEDS_ACTION,
+                "status_before_snooze": None,
+                "snoozed_until": None,
+                "kanban_column": KANBAN_READY if task["kanban_column"] == KANBAN_IN_PROGRESS else task["kanban_column"],
+            }
+            children = [child for child in await self.db.descendants(uid) if child["status"] == STATUS_COMPLETED]
+            undo = {
+                "uid": uid,
+                "moved_to": changes["due_date"],
+                "task": {key: task[key] for key in changes},
+                "children": [{key: child[key] for key in ("uid", "status", "completed_at", "completed_by")} for child in children],
+                "snooze_rule": next((rule for rule in await self.db.list_snooze_rules() if rule["task_uid"] == uid), None),
+            }
+            await self.db.tx_update_task(uid, changes)
+            for child in children:
+                await self.db.tx_update_task(child["uid"], {"status": STATUS_NEEDS_ACTION, "completed_at": None, "completed_by": None})
+            await self.db.tx_delete_snooze_rules(uid)
+        await self._resolve_blocking()
+        self._notify([task["plan_id"]])
+        return {"task": await self._require_task(uid), "skipped": True, "next_due": changes["due_date"], "undo": undo}
+
+    async def _unskip(self, undo: Mapping[str, Any]) -> None:
+        async with self.db.transaction():
+            task = await self._require_task(undo["uid"])
+            if task["due_date"] != undo["moved_to"] or task["status"] == STATUS_COMPLETED:
+                raise PlannerError("undo_expired", "The task has changed since")
+            await self.db.tx_update_task(task["uid"], undo["task"])
+            for child in undo["children"]:
+                await self.db.tx_update_task(child["uid"], {key: value for key, value in child.items() if key != "uid"})
+            if undo["snooze_rule"]:
+                await self.db.tx_replace_snooze_rule(undo["snooze_rule"])
+        await self._resolve_blocking()
+        self._notify([task["plan_id"]])
 
     async def _resolve_blocking(self) -> list[dependencies.StatusChange]:
         """Re-evaluate every dependency edge and persist blocked/unblocked transitions."""

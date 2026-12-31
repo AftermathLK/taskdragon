@@ -29,7 +29,8 @@ from homeassistant.helpers import area_registry as ar
 
 from .const import ANDROID_ALERT, DOCS_DIRNAME, EVENT_MAINT_DUE
 from .maintenance_manager import MaintenanceManager
-from .planner import Actor
+from .planner import Actor, PlannerError
+from .reminders import maintenance_actions
 
 if TYPE_CHECKING:
     from .coordinator import TaskDragonCoordinator
@@ -151,16 +152,28 @@ class MaintenanceRuntime:
             message = f"{transition['object_name']}: warranty expires in {transition['countdown'].replace('Due today', 'today')}."
         else:
             message = f"{transition['object_name']}: {transition['name']} {STATUS_WORDS.get(transition['status'], transition['status'])} ({transition['countdown']})."
+        data: dict[str, Any] = {**ANDROID_ALERT}
+        if transition.get("kind") == "task" and not transition.get("private") and not transition.get("require_nfc"):
+            # Not on a private task (the text doesn't say which one it is) or one that needs its tag scanned.
+            data["actions"] = maintenance_actions(transition["task_id"])
         link = f"/taskdragon?maint_task={transition['task_id']}" if transition.get("task_id") else f"/taskdragon?maint_object={transition.get('object_id')}"
         try:
             await self.hass.services.async_call(
                 domain,
                 name,
-                {"title": "TaskDragon maintenance", "message": message, "data": {**ANDROID_ALERT, "url": link, "clickAction": link, "tag": f"taskdragon-{transition.get('task_id') or transition.get('object_id')}"}},
+                {"title": "TaskDragon maintenance", "message": message, "data": {**data, "url": link, "clickAction": link, "tag": f"taskdragon-{transition.get('task_id') or transition.get('object_id')}"}},
                 blocking=False,
             )
         except Exception as err:  # noqa: BLE001 - a missing notify service must not break the tick
             _LOGGER.warning("Could not send the maintenance notification through %s: %s", service, err)
+
+    async def complete_from_notification(self, task_id: str, user_id: str | None) -> None:
+        """Done tapped on a maintenance notification: act as the user whose phone it was."""
+        try:
+            if not await self.manager.complete_from_notification(task_id, await self.coordinator.actor_for_user_id(user_id)):
+                _LOGGER.debug("Ignoring Done for maintenance task %s, which doesn't need doing any more", task_id)
+        except PlannerError as err:
+            _LOGGER.info("Done button for maintenance task %s failed: %s", task_id, err)
 
     async def _deliver_zone(self, zone_entity_id: str) -> None:
         due = [p for p in self._pending if p.get("zone_entity_id") == zone_entity_id]

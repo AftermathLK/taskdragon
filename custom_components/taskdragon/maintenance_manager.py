@@ -1074,6 +1074,33 @@ class MaintenanceManager:
                 salt=salt,
             )
 
+    async def complete_from_notification(self, task_id: str, actor: Actor) -> bool:
+        """Done was tapped on a notification. Returns whether that completed the task.
+
+        The notification may have been on the phone for days, so it only counts while the task still
+        needs doing. Otherwise a task somebody did meanwhile would be logged twice and use up its parts again.
+        """
+        async with self._complete_lock:
+            task = await self._task(task_id)
+            await self._require_access(task["plan_id"], actor)
+            if task["archived"] or self._status_of(task, await self._object(task["object_id"])).status == MAINT_OK:
+                return False
+            await self._complete_locked(
+                task_id,
+                actor,
+                method="manual",
+                cost=None,
+                duration_minutes=None,
+                notes=None,
+                feedback=None,
+                performed_by=None,
+                photo_doc_id=None,
+                parts=None,
+                completed_at=None,
+                salt=None,
+            )
+            return True
+
     async def _complete_locked(
         self,
         task_id: str,
@@ -1434,6 +1461,7 @@ class MaintenanceManager:
                             "notify_target": task.get("notify_target"),
                             "zone_entity_id": obj.get("zone_entity_id"),
                             "private": bool(plan.get("is_private")),
+                            "require_nfc": bool(task["require_nfc"]),
                         }
                     )
                 self.planner.notify([task["plan_id"]])

@@ -14,7 +14,7 @@
  * inject markup or script into the dashboard.
  */
 
-const TD_VERSION = "1.6.5";
+const TD_VERSION = "1.6.6";
 
 /* The TaskDragon emblem (an ouroboros dragon) as a Home Assistant icon set, so
  * `taskdragon:dragon` works in the sidebar, in <ha-icon> and in this card. */
@@ -2170,7 +2170,8 @@ class TaskDragonCard extends HTMLElement {
           ? html`<button class="icon-btn" data-action="unsnooze" data-id="${task.uid}" data-label="Wake up" title="Wake up" aria-label="Wake up"><ha-icon icon="mdi:alarm-off"></ha-icon></button>`
           : done
             ? task.recurrence_mode === "none" && !task.parent_uid ? html`<button class="icon-btn" data-action="clear-one" data-id="${task.uid}" data-label="Clear" title="Clear it off the list" aria-label="Clear it off the list"><ha-icon icon="mdi:close-circle-outline"></ha-icon></button>` : ""
-            : html`<button class="icon-btn sec" data-action="snooze" data-id="${task.uid}" data-label="Snooze" title="Snooze" aria-label="Snooze"><ha-icon icon="mdi:sleep"></ha-icon></button>`}
+            : html`<button class="icon-btn sec" data-action="snooze" data-id="${task.uid}" data-label="Snooze" title="Snooze" aria-label="Snooze"><ha-icon icon="mdi:sleep"></ha-icon></button>
+              ${task.recurrence_mode === "none" ? "" : html`<button class="icon-btn sec" data-action="skip" data-id="${task.uid}" data-label="Skip" title="Skip this one" aria-label="Skip this one"><ha-icon icon="mdi:skip-next-outline"></ha-icon></button>`}`}
         <button class="icon-btn" data-action="open" data-id="${task.uid}" data-label="Edit" title="Edit" aria-label="Edit"><ha-icon icon="mdi:pencil-outline"></ha-icon></button>
       </div>
     </div>`;
@@ -6678,6 +6679,9 @@ class TaskDragonCard extends HTMLElement {
         <label class="rec rec-rolling" ${rec.kind === "rolling" ? "" : html`hidden`}>Days after completion<input type="number" min="1" name="rec_interval" value="${t.recurrence_interval_days || 90}"></label>
         <label class="rec rec-custom" ${rec.kind === "custom" ? "" : html`hidden`}>RRULE<input name="rec_rule" value="${t.recurrence_rule || ""}" maxlength="400" placeholder="FREQ=WEEKLY;INTERVAL=2;BYDAY=TU"></label>
         ${isMaint ? "" : this._reminderFieldsHtml(t, people)}
+        ${isMaint || isShopping || isPacking
+          ? ""
+          : html`<label>Takes about (minutes)<input type="number" min="1" max="10000" step="1" inputmode="numeric" name="estimated_minutes" value="${t.estimated_minutes || ""}" placeholder="e.g. 15"></label>`}
         <label class="inline"><input type="checkbox" name="shift_aware" ${t.shift_aware ? html`checked` : ""}>Shift-aware (assign daily to whoever is off work)</label>
         ${isMaint
           ? html`<div class="full banner"><ha-icon icon="mdi:tools"></ha-icon>This becomes a task on the “General” object. Open the maintenance tab for intervals, sensor triggers, parts and NFC.</div>`
@@ -7265,7 +7269,7 @@ class TaskDragonCard extends HTMLElement {
           planNotify ? `Maintenance settings (${this._reminderLabel(planNotify)})` : "No notification",
         )}</select></label>
         <span class="lastdone full remind-hint">${this._hasPhones()
-          ? "Sent when the task becomes due soon, overdue or triggered by a sensor. Tapping it opens the task."
+          ? "Sent when the task becomes due soon, overdue or triggered by a sensor. Tapping it opens the task, and Done logs it (unless it needs an NFC scan)."
           : "No phones found. Install the Home Assistant companion app on a phone and sign in to get notifications here."}</span>
 
         <div class="full mgroup-head"><ha-icon icon="mdi:package-variant-closed"></ha-icon>Parts used</div>
@@ -8450,6 +8454,8 @@ class TaskDragonCard extends HTMLElement {
         return this._openTask(null, { plan_id: el.dataset.plan, time_of_day_bucket: el.dataset.bucket });
       case "snooze":
         return this._openDialog({ kind: "snooze", task: this._idx.tasks.get(id) });
+      case "skip":
+        return this._skipTask(id);
       case "unsnooze":
         await this._call({ type: "taskdragon/unsnooze", uid: id });
         return this._showToast("Back on the list");
@@ -8985,6 +8991,7 @@ class TaskDragonCard extends HTMLElement {
     }
     if (has("quantity")) t.quantity = val("quantity") || null;
     if (has("category")) t.category = val("category") || null;
+    if (has("estimated_minutes")) t.estimated_minutes = Number(val("estimated_minutes")) || null;
     if (has("section_id")) t.section_id = val("section_id") || null;
     if (has("trip_id")) t.trip_id = val("trip_id") || null;
     if (has("remind_target")) {
@@ -9036,6 +9043,24 @@ class TaskDragonCard extends HTMLElement {
     } catch (err) {
       this._fail(err);
     }
+  }
+
+  /** Move a repeating task on to its next date without marking it done. */
+  async _skipTask(uid) {
+    const task = this._idx.tasks.get(uid);
+    // The row stays put with its next date, so the second half of a double tap would skip that one too.
+    if (!task || (this._lastSkip?.uid === uid && Date.now() < this._lastSkip.until)) return;
+    const guard = (this._lastSkip = { uid, until: Infinity });
+    let res;
+    try {
+      res = await this._call({ type: "taskdragon/skip_task", uid, due_date: task.due_date || null });
+    } finally {
+      guard.until = Date.now() + 1000;
+    }
+    if (!res.skipped) return this._showToast(`${task.summary} was already done or skipped`);
+    const diff = dayDiff(this._today(), res.next_due);
+    const next = diff <= 0 ? "today" : diff === 1 ? "tomorrow" : diff < 7 ? weekdayShort(res.next_due) : monthDay(res.next_due);
+    this._showToast(`Skipped: ${task.summary} · next ${next}`, this._undoWith(res.undo));
   }
 
   async _addSubtask(parentUid, input) {

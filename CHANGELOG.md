@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.6 (2026-12-30)
+
+Three small additions for chores and maintenance. No database changes.
+
+- **Done on maintenance notifications.** Tap it to log the task as done, with its usual parts, as whoever's phone it is. It does nothing if somebody already did the task. Tasks that need an NFC scan, private tasks and warranty notices don't have the button.
+- **Skip this one.** A repeating task can move on to its next date without being logged as done. The button is next to Snooze (point at the task, or tap it open on a phone), and the message has Undo. The streak stays as it is, a checklist starts over, and tasks waiting for this one keep waiting.
+- **Takes about … minutes** in the task editor. Shift balancing uses it to share the work fairly, and a task with a due time takes that long on the calendar. Until now only automations could set it.
+
 ## 1.6.5 (2026-12-30)
 
 Fixes for nine bugs found in a review. No database changes.
