@@ -20,6 +20,8 @@ Responsibilities:
   ``mobile_app_notification_action`` event, and sent again to an Android phone
   that doesn't confirm it through ``mobile_app_notification_received``.
 * Use-by reminders for pantries (:mod:`.use_by`), from the minute tick too.
+* Renewals (:mod:`.renewal_manager`): the minute tick moves autopay ones to their next date and sends
+  reminders about due dates and last days to cancel, with buttons to renew, keep or stop tracking.
 * Store-arrival nudges (:mod:`.store_nudges`): when a household member enters
   a shopping list's zone, what's left on the list goes to that person's phone.
 * The household snapshot behind the native sensors (:mod:`.household_stats`):
@@ -56,7 +58,7 @@ from homeassistant.helpers.event import (
 from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
-from . import use_by
+from . import renewals, use_by
 from .backup_manager import BackupManager
 from .barcode_manager import BarcodeManager
 from .const import (
@@ -64,6 +66,7 @@ from .const import (
     BACKUP_DIRNAME,
     ARCHETYPE_HOARD,
     ARCHETYPE_PANTRY,
+    ARCHETYPE_RENEWALS,
     ARCHETYPE_SHOPPING,
     CONF_BREAKFAST_TIME,
     CONF_CONVERSATION_AGENT,
@@ -102,6 +105,7 @@ from .const import (
     DEFAULT_SHIFT_KEYWORDS,
     DEFAULT_WEEKEND_CHECK_TIME,
     EVENT_PRICE_ALERT,
+    EVENT_RENEWAL_DUE,
     EVENT_STORE_ARRIVAL,
     EVENT_UPDATED,
     HOARD_KEY_FILENAME,
@@ -145,6 +149,7 @@ from .reminders import (
     reminder_text,
 )
 from .recipe_browser import RecipeBrowser
+from .renewal_manager import RenewalManager
 from .shift_balance import Chore, PersonAvailability, balance_chores, parse_keywords, shifts_for_day
 from .snooze import (
     HOME,
@@ -225,6 +230,11 @@ class TaskDragonCoordinator:
         )
         self.planner.hoard = self.hoard
         self.planner.undo_handlers["hoard_item"] = self.hoard.undo_delete
+        self.renewals = RenewalManager(self.db, self.planner)
+        self.planner.renewals = self.renewals
+        self.planner.undo_handlers.update(
+            renewal=self.renewals.undo_delete, renewal_change=self.renewals.undo_change, renewal_document=self.renewals.undo_document
+        )
         self.backups = BackupManager(
             db=self.db,
             docs_dir=self.maintenance.docs_dir,
@@ -272,6 +282,7 @@ class TaskDragonCoordinator:
         await self.maintenance.manager.trust_existing_actions()
         await self.hass.async_add_executor_job(self.hoard.box.load)
         await self._ensure_hoard_plan()
+        await self._ensure_renewals_plan()
         self._known_plans = await self._entity_plan_ids()
 
         url = (self.entry.data.get(CONF_MEALIE_URL) or "").strip()
@@ -311,6 +322,7 @@ class TaskDragonCoordinator:
         await self.planner.process_rollover()
         await self.planner.wake_due_snoozes()
         await self.planner.process_trips()
+        await self.renewals.roll_over()
         await self.async_refresh_listeners()
         await self._startup_catch_up()
         await self.async_refresh_stats()
@@ -558,6 +570,30 @@ class TaskDragonCoordinator:
             for service in services:
                 await self._push(service, payload, f"use-by reminder for {plan['id']}")
 
+    async def _send_renewals(self) -> None:
+        """What is coming up for renewal: the bus event for automations, and the phones it's set to remind."""
+        today = dt_util.utcnow().astimezone(self.tz).date()
+        for alert in await self.renewals.tick():
+            row, plan = alert["renewal"], alert["plan"]
+            self.planner.fire(EVENT_RENEWAL_DUE, self.planner.event_payload(plan, alert["event"], "title"))
+            if alert["target"] is None:
+                continue
+            services = self.target_services(alert["target"], [row["assigned_to"]] if row["assigned_to"] else [], plan)
+            if not services:
+                _LOGGER.warning("No phone to send the reminder for renewal %s to", row["id"])
+            data = renewals.notification_data(row, today, f"/{PANEL_URL_PATH}?renewal_plan={plan['id']}&renewal={row['id']}")
+            for service in services:
+                await self._push(service, {"title": row["title"], "message": alert["message"], "data": data}, f"reminder for renewal {row['id']}")
+
+    async def _renewal_action(self, kind: str, due: str, renewal_id: str, user_id: str | None) -> None:
+        """A button on a renewal's reminder: act as the user whose phone it was."""
+        actor = await self.actor_for_user_id(user_id)
+        try:
+            await getattr(self.renewals, kind)(renewal_id, actor, due=due)
+        except PlannerError as err:
+            # Somebody else got there first, or it's an old notification.
+            _LOGGER.debug("Ignoring the %s button for renewal %s: %s", kind, renewal_id, err)
+
     async def _retry_reminders(self) -> None:
         """Send reminders again to phones that haven't confirmed them.
 
@@ -596,6 +632,10 @@ class TaskDragonCoordinator:
         task_id = parse_maintenance_done(action)
         if task_id is not None:
             self._spawn(self.maintenance.complete_from_notification(task_id, event.context.user_id), "taskdragon_maintenance_done")
+            return
+        renewal = renewals.parse_action(action)
+        if renewal is not None:
+            self._spawn(self._renewal_action(*renewal, event.context.user_id), "taskdragon_renewal_action")
             return
         parsed = parse_action(action)
         if parsed is not None:
@@ -706,6 +746,15 @@ class TaskDragonCoordinator:
         if not any(plan["archetype"] == ARCHETYPE_HOARD for plan in plans):
             await self.planner.create_plan({"name": "Wishlist & Gifts", "archetype": ARCHETYPE_HOARD, "icon": "mdi:treasure-chest-outline"})
         await self.db.set_meta("hoard_plan_seeded", True)
+
+    async def _ensure_renewals_plan(self) -> None:
+        """A Renewals list, once: also for installations from before there were renewals."""
+        if await self.db.get_meta("renewals_plan_seeded"):
+            return
+        plans = await self.db.list_plans(include_archived=True)
+        if not any(plan["archetype"] == ARCHETYPE_RENEWALS for plan in plans):
+            await self.planner.create_plan({"name": "Renewals", "archetype": ARCHETYPE_RENEWALS, "icon": "mdi:calendar-sync-outline"})
+        await self.db.set_meta("renewals_plan_seeded", True)
 
     async def _hoard_tick(self, _now: Any = None) -> None:
         if self.backups.restoring or self._shutting_down:
@@ -917,6 +966,10 @@ class TaskDragonCoordinator:
             await self._send_use_by()
         except Exception:  # noqa: BLE001
             _LOGGER.exception("TaskDragon use-by reminders failed")
+        try:
+            await self._send_renewals()
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("TaskDragon renewal reminders failed")
 
     async def _shift_tick(self, now: datetime) -> None:
         try:

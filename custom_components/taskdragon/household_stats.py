@@ -9,6 +9,7 @@ left out, the same boundary the native to-do entities keep.
   due today or overdue, in total and per household member they are assigned to.
 * Maintenance: overdue, due-soon and triggered tasks.
 * Pantry: items marked low or out, and items to use up soon.
+* Renewals: due within 30 days, overdue, and with a last day to cancel coming up. Prices are left out.
 * Water softeners: the learned salt model (level, days until the refill warning
   and until empty).
 
@@ -21,6 +22,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
+from . import renewals as r
 from .const import (
     ARCHETYPE_DAILY,
     ARCHETYPE_HOARD,
@@ -28,15 +30,17 @@ from .const import (
     ARCHETYPE_PANTRY,
     ARCHETYPE_PROJECTS,
     ARCHETYPE_QUICK,
+    ARCHETYPE_RENEWALS,
     MAINT_SEVERITY,
     OBJECT_SOFTENER,
+    RENEWAL_ACTIVE,
     STATUS_BLOCKED,
     STATUS_IN_PROCESS,
     STATUS_NEEDS_ACTION,
     STOCK_LOW,
     STOCK_OUT,
 )
-from .database import MOBJECTS
+from .database import MOBJECTS, RENEWALS
 from .timeutil import parse_datetime, to_utc_iso
 from .use_by import use_soon
 
@@ -119,6 +123,24 @@ async def household_snapshot(db: Any, planner: Any, maintenance: Any, household:
         {"name": item["name"], "use_by": item["use_by"], "days_left": left, "plan": names.get(item["plan_id"])} for item, left in expiring[:LIST_LIMIT]
     ]
 
+    due_rows: list[dict[str, Any]] = []
+    for row in await db.rows(RENEWALS, {"plan_id": by_kind.get(ARCHETYPE_RENEWALS, []), "status": RENEWAL_ACTIVE}, order=("due_date", "title")):
+        status = r.status_of(row, day)
+        due_rows.append(
+            {
+                "title": row["title"],
+                "plan": names.get(row["plan_id"]),
+                "due": row["due_date"],
+                "days_left": status.days_left,
+                "status": status.status,
+                "autopay": row["autopay"],
+                "cancel_by": status.cancel_by.isoformat() if status.cancel_by and r.can_still_cancel(row, day) else None,
+            }
+        )
+    coming = [row for row in due_rows if 0 <= row["days_left"] <= r.SOON_DAYS]
+    late = [row for row in due_rows if row["status"] == r.OVERDUE]
+    deciding = [row for row in due_rows if row["status"] == r.DECIDE]
+
     softeners: dict[str, dict[str, Any]] = {}
     if maint_plans:
         for obj in await db.rows(MOBJECTS, {"plan_id": maint_plans, "object_type": OBJECT_SOFTENER, "archived": 0}, order=("number",)):
@@ -138,6 +160,14 @@ async def household_snapshot(db: Any, planner: Any, maintenance: Any, household:
         "people": people,
         "maintenance": maint,
         "pantry": pantry,
+        "renewals": {
+            "due_soon": len(coming),
+            "overdue": len(late),
+            "to_decide": len(deciding),
+            "due_soon_items": coming[:LIST_LIMIT],
+            "overdue_items": late[:LIST_LIMIT],
+            "to_decide_items": deciding[:LIST_LIMIT],
+        },
         "softeners": softeners,
     }
 

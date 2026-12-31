@@ -37,6 +37,7 @@ from .const import (
     ARCHETYPE_PANTRY,
     ARCHETYPE_PROJECTS,
     ARCHETYPE_QUICK,
+    ARCHETYPE_RENEWALS,
     ARCHETYPE_SHOPPING,
     ARCHETYPES,
     BUCKET_ANYTIME,
@@ -218,6 +219,7 @@ class Planner:
         self.undo_handlers: dict[str, Callable[[Any, Actor], Any]] = {}
         self.maintenance: Any = None
         self.hoard: Any = None  # the wishlist & price tracker (hoard.py)
+        self.renewals: Any = None  # the renewal tracker (renewal_manager.py)
         # Whether ``actor`` may send reminders to a ``notify.*`` target (wired to Home Assistant by the coordinator).
         self.reminder_allowed: Callable[[str, Actor], bool] | None = None
         # Find-or-create of the personal quick list runs one at a time (two tabs open at once).
@@ -466,6 +468,8 @@ class Planner:
             if key == "role":
                 if value is not None and value not in SHARED_ROLES:
                     raise PlannerError("invalid", "Unknown routing role")
+                if value is not None and archetype == ARCHETYPE_RENEWALS:
+                    raise PlannerError("invalid", "A renewals list can't hold tasks or shopping")
             elif key in _SETTINGS_TEXT:
                 value = str(value).strip()[:MAX_NAME] or None if value is not None else None
             elif key == "trip_date":
@@ -501,6 +505,16 @@ class Planner:
                 if key == "use_by_target" and value and value != current.get(key):
                     if self.reminder_allowed is not None and not self.reminder_allowed(value, actor):
                         raise PlannerError("invalid", "Pick a phone from the list (other notify services need an administrator)")
+            elif key in ("renew_target", "renew_time"):
+                if archetype != ARCHETYPE_RENEWALS:
+                    raise PlannerError("invalid", "Only renewal lists have these reminders")
+                if key == "renew_target":
+                    value = self.renewals.clean_target(value, current.get(key), actor) if self.renewals is not None else None
+                else:
+                    try:
+                        value = reminders.clean_time(value)
+                    except ValueError as err:
+                        raise PlannerError("invalid", str(err)) from None
             else:
                 continue  # unknown keys are dropped rather than stored
             merged[key] = value
@@ -759,6 +773,9 @@ class Planner:
             "pantry": [item for item in await self.db.list_pantry() if item["plan_id"] in visible],
             "maintenance": await self.maintenance.summary([p["id"] for p in plans if p["id"] in visible and p["archetype"] == ARCHETYPE_MAINTENANCE])
             if self.maintenance is not None
+            else {},
+            "renewals": await self.renewals.attention([p["id"] for p in plans if p["id"] in visible and p["archetype"] == ARCHETYPE_RENEWALS])
+            if self.renewals is not None
             else {},
             "bom": [item for item in await self.db.list_bom() if item["plan_id"] in visible],
             "quick": quick,
@@ -1235,6 +1252,8 @@ class Planner:
         plan = await self._require_plan(parent["plan_id"] if parent else data.get("plan_id"))
         if plan["archetype"] == ARCHETYPE_HOARD:
             raise PlannerError("invalid", "Add wishlist items in the Wishlist view")
+        if plan["archetype"] == ARCHETYPE_RENEWALS:
+            raise PlannerError("invalid", "Add renewals in the Renewals view")
         if plan["archetype"] == ARCHETYPE_MAINTENANCE:
             # Maintenance plans hold objects and their tasks, not plain to-dos.
             if self.maintenance is None or parent is not None:
@@ -1335,6 +1354,8 @@ class Planner:
         plan = plans[target_plan_id]
         if plan["archetype"] == ARCHETYPE_HOARD and target_plan_id != task["plan_id"]:
             raise PlannerError("invalid", "Tasks can't move into a wishlist; add the item in the Wishlist view")
+        if plan["archetype"] == ARCHETYPE_RENEWALS and target_plan_id != task["plan_id"]:
+            raise PlannerError("invalid", "Tasks can't move into a renewals list; add it in the Renewals view")
         if plan["archetype"] == ARCHETYPE_MAINTENANCE and target_plan_id != task["plan_id"]:
             if self.maintenance is None or task["parent_uid"]:
                 raise PlannerError("invalid", "Only top-level tasks can move into a maintenance plan")

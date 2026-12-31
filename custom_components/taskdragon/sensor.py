@@ -1,4 +1,4 @@
-"""Native Home Assistant sensors: household task, maintenance, pantry and water-softener numbers.
+"""Native Home Assistant sensors: household task, maintenance, pantry, renewal and water-softener numbers.
 
 Values come from the coordinator's household snapshot (:mod:`.household_stats`),
 which leaves out private plans, wishlists and templates because sensor state is
@@ -88,6 +88,22 @@ HOUSEHOLD_SENSORS: tuple[TaskDragonSensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda s: s["pantry"]["use_soon"],
         attrs_fn=lambda s: {"past_use_by": s["pantry"]["past_use_by"], "items": s["pantry"]["use_soon_items"]},
+    ),
+    TaskDragonSensorDescription(
+        key="renewals_due_soon",
+        name="Renewals due in 30 days",
+        icon="mdi:calendar-sync-outline",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda s: s["renewals"]["due_soon"],
+        attrs_fn=lambda s: {"items": s["renewals"]["due_soon_items"]},
+    ),
+    TaskDragonSensorDescription(
+        key="renewals_overdue",
+        name="Renewals overdue",
+        icon="mdi:calendar-remove-outline",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda s: s["renewals"]["overdue"],
+        attrs_fn=lambda s: {"items": s["renewals"]["overdue_items"]},
     ),
 )
 

@@ -38,6 +38,7 @@ from .const import (
     ARCHETYPE_MAINTENANCE,
     ARCHETYPE_PANTRY,
     ARCHETYPE_PROJECTS,
+    ARCHETYPE_RENEWALS,
     ARCHETYPE_SHOPPING,
     BUCKETS,
     CONTEXT_TAGS,
@@ -858,6 +859,8 @@ def parse_with_rules(text: str, ctx: BrainDumpContext) -> list[dict[str, Any]]:
             target = ctx.plan_by_name(hint)
             if target is not None and target.get("archetype") in (ARCHETYPE_HOARD, ARCHETYPE_PANTRY):
                 actions.extend(_named_items(items, target))
+            elif target is not None and target.get("archetype") == ARCHETYPE_RENEWALS:
+                add_task(clause)  # a renewal needs a date and more, so the words are kept as a task
             elif target is not None and target.get("archetype") not in (ARCHETYPE_SHOPPING, None):
                 # "add mow the lawn to the chores list" -> a task in that plan
                 add_task(f"{items} {after}".strip(), target)
@@ -926,7 +929,7 @@ def build_prompt(text: str, ctx: BrainDumpContext) -> str:
         f"- id={plan.get('id')} name={plan.get('name')!r} archetype={plan.get('archetype')}"
         + (f" role={(plan.get('settings') or {}).get('role')}" if (plan.get("settings") or {}).get("role") else "")
         for plan in ctx.plans
-        if not plan.get("is_template")
+        if not plan.get("is_template") and plan.get("archetype") != ARCHETYPE_RENEWALS
     )
     people = "\n".join(f"- {person.get('entity_id')} ({person.get('name')})" for person in ctx.people) or "- none"
     return PROMPT_TEMPLATE.format(
@@ -1024,7 +1027,7 @@ def normalize_llm_actions(payload: Any, ctx: BrainDumpContext) -> list[dict[str,
             if plan is not None and plan.get("archetype") in (ARCHETYPE_HOARD, ARCHETYPE_PANTRY):
                 actions.extend(_named_items(summary, plan))
                 continue
-            if plan is None or plan.get("archetype") == ARCHETYPE_SHOPPING:
+            if plan is None or plan.get("archetype") in (ARCHETYPE_SHOPPING, ARCHETYPE_RENEWALS):
                 plan = _route_task(summary, ctx)
             rule = _valid_rule(raw.get("recurrence_rule"))
             estimate = raw.get("estimated_minutes")

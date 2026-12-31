@@ -32,9 +32,17 @@ from .calendar_feed import (
     has_calendar,
     maintenance_events,
     next_event,
+    renewal_events,
     task_events,
 )
-from .const import ARCHETYPE_MAINTENANCE, ARCHETYPE_PACKING, SIGNAL_PLAN_ADDED, SIGNAL_PLAN_REMOVED, SIGNAL_UPDATED
+from .const import (
+    ARCHETYPE_MAINTENANCE,
+    ARCHETYPE_PACKING,
+    ARCHETYPE_RENEWALS,
+    SIGNAL_PLAN_ADDED,
+    SIGNAL_PLAN_REMOVED,
+    SIGNAL_UPDATED,
+)
 from .coordinator import TaskDragonCoordinator
 from .entity import async_remove_entity, device_info
 
@@ -131,6 +139,9 @@ class TaskDragonCalendar(CalendarEntity):
             items = await coordinator.maintenance.manager.todo_items(self._plan_id)
             warranties = await coordinator.maintenance.manager.warranties(self._plan_id)
             return maintenance_events(items, tz=tz, start=start, end=end, warranties=warranties)
+        if self._archetype == ARCHETYPE_RENEWALS:
+            rows = await coordinator.renewals.calendar_rows(self._plan_id)
+            return renewal_events(rows, tz=tz, today=coordinator.planner.today(), start=start, end=end)
         tasks = await coordinator.db.list_dated_tasks(self._plan_id, end.astimezone(tz).date().isoformat())
         trips = await coordinator.db.list_trips([self._plan_id]) if self._archetype == ARCHETYPE_PACKING else []
         return task_events(tasks, tz=tz, today=coordinator.planner.today(), start=start, end=end, trips=trips)

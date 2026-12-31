@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.0 (2026-12-31)
+
+A renewal tracker for what renews, expires or has to be cancelled in time. The database gets three new tables; everything you have stays as it is.
+
+- **A new Renewals list** for subscriptions, memberships, insurance, registrations, warranties and documents like passports. Each has its next date, how often it repeats, a price, who handles it, notes, and files or links. It's added once; hide or delete it if you don't want it, or make a private one of your own.
+- **Last day to cancel.** Give something its notice period, and TaskDragon reminds you before the last day to cancel and on that day. **Keep it** or **I cancelled it** settles it, on the card or on the notification.
+- **Reminders on your phone** a number of days ahead that you choose, and on the day itself for what you pay by hand. They go to whoever handles it, or to everyone in the household. Change that under the list's **⋮ → Category settings**.
+- **Renewed** moves it to its next date in one tap, with Undo. Things on **autopay** move on by themselves. Every renewal is kept in the history with what it cost.
+- **What it all costs** a month and a year, and how much of that is on autopay.
+- **Linked to home maintenance.** A renewal can belong to an appliance or a car and shows on its page. Warranties you already entered in maintenance are listed too.
+- **In Home Assistant**: a calendar with due dates and last days to cancel, sensors for renewals due in 30 days and overdue, a *needs attention* sensor, a `taskdragon_renewal_due` event and the action `taskdragon.mark_renewed`. Prices are left out of all of them.
+- **Backups include it**, with its files.
+
 ## 1.6.9 (2026-12-31)
 
 Fixes for twenty bugs found in a second review. No database changes.

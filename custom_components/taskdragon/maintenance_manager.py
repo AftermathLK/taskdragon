@@ -75,7 +75,7 @@ from .const import (
     TRIGGER_THRESHOLD,
     TRIGGER_TYPES,
 )
-from .database import MDOCS, MEVENTS, MOBJECTS, MPARTS, MTASKS, SALTOBS, TaskDragonDB, new_id
+from .database import MDOCS, MEVENTS, MOBJECTS, MPARTS, MTASKS, RENEWALS, SALTOBS, TaskDragonDB, new_id
 from .pdf import Column, render_table_document
 from .planner import SYSTEM, Actor, Planner, PlannerError
 
@@ -480,6 +480,7 @@ class MaintenanceManager:
             "observations": await self.db.rows(SALTOBS, {"object_id": object_id}),
             "parts": [p["id"] for p in await self.db.rows(MPARTS, {"object_id": object_id})],
             "children": [c["id"] for c in await self.db.rows(MOBJECTS, {"parent_object_id": object_id})],
+            "renewals": [r["id"] for r in await self.db.rows(RENEWALS, {"maint_object_id": object_id})],
         }
         await self.db.delete_row(MOBJECTS, object_id)
         for task in tasks:
@@ -511,6 +512,8 @@ class MaintenanceManager:
         for child_id in payload["children"]:
             if await self.db.row(MOBJECTS, child_id) is not None:
                 await self.db.update_row(MOBJECTS, child_id, {"parent_object_id": obj["id"]})
+        for renewal in await self.db.rows(RENEWALS, {"id": payload["renewals"], "maint_object_id": None}):
+            await self.db.update_row(RENEWALS, renewal["id"], {"maint_object_id": obj["id"]})
         if obj["object_type"] == OBJECT_SOFTENER:
             self._softener[obj["id"]] = dict(obj["state"] or {})
             await self._relearn_salt(obj)

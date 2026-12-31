@@ -579,6 +579,67 @@ UPDATE completion_logs SET
 """
 
 
+# 1.7.0: the renewal tracker.
+SCHEMA_V11 = """
+CREATE TABLE IF NOT EXISTS renewals (
+    id TEXT PRIMARY KEY,
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'other',
+    provider TEXT,
+    due_date TEXT NOT NULL,
+    anchor_date TEXT NOT NULL,
+    repeat_every INTEGER,
+    repeat_unit TEXT,
+    autopay INTEGER NOT NULL DEFAULT 0,
+    amount REAL,
+    cancel_notice_days INTEGER,
+    remind_days INTEGER NOT NULL DEFAULT 7,
+    remind_target TEXT,
+    assigned_to TEXT,
+    link_url TEXT,
+    notes TEXT,
+    maint_object_id TEXT REFERENCES maint_objects(id) ON DELETE SET NULL,
+    kept_for TEXT,
+    alerted TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    ended_on TEXT,
+    created_by TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_renewals_plan ON renewals(plan_id, status, due_date);
+CREATE INDEX IF NOT EXISTS idx_renewals_object ON renewals(maint_object_id);
+CREATE TABLE IF NOT EXISTS renewal_events (
+    id TEXT PRIMARY KEY,
+    renewal_id TEXT NOT NULL REFERENCES renewals(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    due_date TEXT,
+    next_date TEXT,
+    amount REAL,
+    user_id TEXT,
+    user_name TEXT,
+    person_entity_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_renewal_events ON renewal_events(renewal_id, created_at);
+CREATE TABLE IF NOT EXISTS renewal_documents (
+    id TEXT PRIMARY KEY,
+    renewal_id TEXT NOT NULL REFERENCES renewals(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    url TEXT,
+    sha256 TEXT,
+    filename TEXT,
+    content_type TEXT,
+    size INTEGER,
+    created_by TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_renewal_docs ON renewal_documents(renewal_id);
+"""
+
+
 async def _migrate_v3_data(conn: aiosqlite.Connection) -> None:
     """Move 1.1 "home maintenance" list items into the asset model.
 
@@ -703,6 +764,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     (SCHEMA_V8, None),
     (SCHEMA_V9, None),
     (SCHEMA_V10, None),
+    (SCHEMA_V11, None),
 )
 # The first schema that portable backups (backup_manager.py) were written with.
 PORTABLE_MIN_SCHEMA = 4
@@ -967,7 +1029,33 @@ HDEALS = _Table(
     bool_fields=("dismissed",),
 )
 
-_TABLES = (PLANS, TASKS, PANTRY, SNOOZE, BOM, SECTIONS, TRIPS, MOBJECTS, MTASKS, MEVENTS, MPARTS, MDOCS, SALTOBS, MTASKPARTS, BARCODES, HSECTIONS, HITEMS, HURLS, HPRICES, HDEALS)
+RENEWALS = _Table(
+    "renewals",
+    "id",
+    (
+        "id", "plan_id", "title", "category", "provider", "due_date", "anchor_date", "repeat_every", "repeat_unit",
+        "autopay", "amount", "cancel_notice_days", "remind_days", "remind_target", "assigned_to", "link_url", "notes",
+        "maint_object_id", "kept_for", "alerted", "status", "ended_on", "created_by", "created_at", "updated_at",
+    ),
+    bool_fields=("autopay",),
+)
+
+REVENTS = _Table(
+    "renewal_events",
+    "id",
+    ("id", "renewal_id", "kind", "due_date", "next_date", "amount", "user_id", "user_name", "person_entity_id", "created_at"),
+)
+
+RDOCS = _Table(
+    "renewal_documents",
+    "id",
+    ("id", "renewal_id", "title", "kind", "url", "sha256", "filename", "content_type", "size", "created_by", "created_at"),
+)
+
+_TABLES = (
+    PLANS, TASKS, PANTRY, SNOOZE, BOM, SECTIONS, TRIPS, MOBJECTS, MTASKS, MEVENTS, MPARTS, MDOCS, SALTOBS, MTASKPARTS, BARCODES,
+    HSECTIONS, HITEMS, HURLS, HPRICES, HDEALS, RENEWALS, REVENTS, RDOCS,
+)
 # Every identifier that may appear in generated SQL.
 _IDENTIFIERS = frozenset(
     name for table in _TABLES for name in (table.name, table.key, *table.columns)
@@ -1491,11 +1579,17 @@ class TaskDragonDB:
                 await self._insert(table, record)
 
     async def document_refs(self, sha256: str) -> int:
-        row = await self._fetchone("SELECT COUNT(*) FROM maint_documents WHERE sha256 = ?", (sha256,))
+        row = await self._fetchone(
+            "SELECT (SELECT COUNT(*) FROM maint_documents WHERE sha256 = ?) + (SELECT COUNT(*) FROM renewal_documents WHERE sha256 = ?)",
+            (sha256, sha256),
+        )
         return int(row[0]) if row else 0
 
     async def all_document_hashes(self) -> set[str]:
-        return {row[0] for row in await self._fetchall("SELECT DISTINCT sha256 FROM maint_documents WHERE sha256 IS NOT NULL")}
+        rows = await self._fetchall(
+            "SELECT sha256 FROM maint_documents WHERE sha256 IS NOT NULL UNION SELECT sha256 FROM renewal_documents WHERE sha256 IS NOT NULL"
+        )
+        return {row[0] for row in rows}
 
     async def schema_version(self) -> int:
         row = await self._fetchone("PRAGMA user_version")
@@ -1523,6 +1617,9 @@ class TaskDragonDB:
             "tracked_item_urls": "SELECT COUNT(*) FROM tracked_item_urls",
             "price_history": "SELECT COUNT(*) FROM price_history",
             "hoard_deals": "SELECT COUNT(*) FROM hoard_deals",
+            "renewals": "SELECT COUNT(*) FROM renewals",
+            "renewal_events": "SELECT COUNT(*) FROM renewal_events",
+            "renewal_documents": "SELECT COUNT(*) FROM renewal_documents",
         }
         out: dict[str, Any] = {}
         for name, sql in queries.items():

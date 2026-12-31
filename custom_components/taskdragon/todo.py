@@ -9,6 +9,9 @@ list "Object: Task" items that need action while Due Soon, Overdue or
 Triggered; checking one off completes that maintenance task. Packing items show
 their trip as a ``[Trip name]`` prefix; items of archived trips are hidden.
 
+Wishlists and renewals don't get one: gifts are secret, and renewals aren't things to
+tick off (they have a calendar and sensors).
+
 Entity state and ``todo.get_items`` are readable by every Home Assistant user,
 so private plans never get an entity, and every write through an entity is
 limited to that entity's own plan.
@@ -38,6 +41,7 @@ from .const import (
     ARCHETYPE_MAINTENANCE,
     ARCHETYPE_PACKING,
     ARCHETYPE_PANTRY,
+    ARCHETYPE_RENEWALS,
     SIGNAL_PLAN_ADDED,
     SIGNAL_PLAN_REMOVED,
     SIGNAL_UPDATED,
@@ -54,6 +58,9 @@ from .planner import PlannerError
 from .timeutil import parse_date, parse_datetime
 
 _LOGGER = logging.getLogger(__name__)
+
+# Entity state is readable by everyone and gift lists are secret; renewals have dates, not checkboxes.
+WITHOUT_TODO = (ARCHETYPE_HOARD, ARCHETYPE_RENEWALS)
 
 SUPPORTED = (
     TodoListEntityFeature.CREATE_TODO_ITEM
@@ -88,13 +95,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
         entities[plan["id"]] = entity
         return entity
 
-    # Wishlists have no to-do entity: entity state is readable by everyone, and gift lists are secret.
-    plans = [plan for plan in await coordinator.db.list_plans() if not plan["is_private"] and plan["archetype"] != ARCHETYPE_HOARD]
+    plans = [plan for plan in await coordinator.db.list_plans() if not plan["is_private"] and plan["archetype"] not in WITHOUT_TODO]
     async_add_entities([build(plan) for plan in plans], update_before_add=True)
 
     @callback
     def plan_added(plan: dict[str, Any]) -> None:
-        if plan["id"] not in entities and not plan.get("archived") and not plan.get("is_private") and plan.get("archetype") != ARCHETYPE_HOARD:
+        if plan["id"] not in entities and not plan.get("archived") and not plan.get("is_private") and plan.get("archetype") not in WITHOUT_TODO:
             async_add_entities([build(plan)], update_before_add=True)
 
     @callback

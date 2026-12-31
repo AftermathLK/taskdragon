@@ -220,3 +220,147 @@ def test_calendar_shows_the_dates_that_will_come(tmp_path: Path, task: dict[str,
             break
         expected.append(due.isoformat())
     assert run(tmp_path, "return [...card()._mUpcoming(args, args.next_due, '2032-01-31')];", task) == expected
+
+
+# ---------------------------------------------------------------------------
+# Renewals
+# ---------------------------------------------------------------------------
+RENEWALS = """
+  const c = card((msg) => ({ id: "r1", title: "Gym", undo: "tok", renewal: { id: "r1", title: "Gym", due_date: "2028-03-15" } }));
+  const item = { id: "r1", plan_id: "p", title: "Gym", category: "membership", due_date: "2027-03-15", repeat_every: 1, repeat_unit: "years", repeat_label: "every year", autopay: false, amount: 300,
+    cancel_notice_days: null, remind_days: 7, remind_target: null, assigned_to: null, link_url: null, notes: null, active: true, status: "due_soon", verb: "due", days_left: 5, can_cancel: false, needs_action: true, object: null, documents: [] };
+  c._today = () => "2027-03-10";
+  c._idx = { plans: new Map([["p", { id: "p", archetype: "renewals" }]]) };
+  c._currentTab = () => "p";
+  c._call = c._store.call;
+  c._loadRenewals = async () => null;
+  c._undoWith = () => async () => null;
+  c._closeDialog = () => { c._dialog = null; };
+  c._openDialog = (d) => { c._dialog = d; };
+  c._renderDialog = () => {};
+  c._renewalBoards = { p: { items: [item], ended: [], objects: [], currency: "$" } };
+"""
+
+
+def test_renewal_wording(tmp_path: Path) -> None:
+    script = (
+        RENEWALS
+        + """
+      const when = (verb, days_left) => c._rnWhen({ verb, days_left });
+      const cancel = (days, extra = {}) => c._rnCancelBy({ can_cancel: true, cancel_by: "2027-03-20", cancel_days_left: days, ...extra });
+      return [when("renews", 12), when("renews", 1), when("renews", 0), when("renews", -1), when("due", -1), when("due", -3), when("expires", -30), when("expires", 1),
+        cancel(10), cancel(1), cancel(0), cancel(5, { can_cancel: false }), c._rnMoney(15.5, { currency: "$" }), c._rnMoney(300, { currency: "$" }), c._rnMoney(20, { currency: "CHF" }), c._rnMoney(0, {}), c._rnMoney(null, {})];
+    """
+    )
+    assert run(tmp_path, script) == [
+        "Renews in 12 days", "Renews tomorrow", "Renews today", "Renews today", "1 day overdue", "3 days overdue", "Expired 30 days ago", "Expires tomorrow",
+        "Cancel by Mar 20 (10 days left)", "Cancel by Mar 20 (1 day left)", "Cancel by Mar 20 (last day)", "",
+        "$15.50", "$300", "20 CHF", "$0", "",
+    ]  # fmt: skip
+
+
+def test_renewal_buttons_name_the_date_they_were_shown_with(tmp_path: Path) -> None:
+    script = (
+        RENEWALS
+        + """
+      for (const action of ["rn-renew", "rn-keep", "rn-cancel"]) await c._renewalAction(action, { dataset: { id: "r1", due: "2027-03-15" } });
+      return [c.sent, c.toasts];
+    """
+    )
+    sent, toasts = run(tmp_path, script)
+    assert sent == [{"type": f"taskdragon/renewal_{kind}", "renewal_id": "r1", "due_date": "2027-03-15"} for kind in ("renew", "keep", "cancel")]
+    assert toasts == ["Gym: next is Mar 15, 2028", "Keeping Gym", "Gym moved to Ended"]
+
+
+def test_renewal_buttons_only_show_when_they_apply(tmp_path: Path) -> None:
+    script = (
+        RENEWALS
+        + """
+      const flat = (part) => Array.isArray(part) ? part.map(flat).join("") : part && typeof part === "object" ? flat(Object.values(part)) : String(part ?? "");
+      const shown = (extra, row) => [...new Set(flat(c._rnButtonsHtml({ ...item, ...extra }, row)).match(/data-action="[a-z-]+"/g) || [])].map((x) => x.slice(13, -1));
+      return [
+        shown({}, true), shown({ needs_action: false }, true), shown({ needs_action: false }, false),
+        shown({ autopay: true, verb: "renews", needs_action: false }, true), shown({ autopay: true, verb: "renews", can_cancel: true, status: "decide" }, true), shown({ can_cancel: true, status: "ok", needs_action: false }, true),
+        shown({ verb: "expires", category: "document", status: "overdue" }, true), shown({ verb: "expires", category: "warranty" }, false), shown({ active: false }, true),
+      ];
+    """
+    )
+    assert run(tmp_path, script) == [
+        ["rn-renew"], [], ["rn-renew"],
+        [], ["rn-keep", "rn-cancel"], [],
+        ["rn-renew-with"], [], ["rn-resume"],
+    ]  # fmt: skip
+
+
+def test_a_new_kind_changes_only_what_nobody_filled_in(tmp_path: Path) -> None:
+    script = (
+        RENEWALS
+        + """
+      const form = (over = {}) => ({ title: "Visa", category: "document", provider: "", due_date: "", repeat_every: "1", repeat_unit: "months", amount: "", autopay: true, cancel_notice_days: "", remind_days: "3", remind_target: "", assigned_to: "", link_url: "", notes: "", ...over });
+      const pick = (values, name = "category", id = null) => {
+        c._dialog = { kind: "renewal-edit", planId: "p", item: { ...c._rnNew("p"), id } };
+        c._hFormValues = () => form(values);
+        c._rnFormChange({ name });
+        const { title, repeat_unit, autopay, remind_days, category } = c._dialog.item;
+        return [title, category, repeat_unit, autopay, remind_days];
+      };
+      return [pick({}), pick({ remind_days: "10" }), pick({ repeat_unit: "years" }), pick({ category: "subscription", repeat_unit: "" }, "repeat_unit"), pick({}, "category", "r1")];
+    """
+    )
+    assert run(tmp_path, script) == [
+        ["Visa", "document", "", False, 90],
+        ["Visa", "document", "", False, 10],
+        ["Visa", "document", "years", False, 90],
+        ["Visa", "subscription", "", False, 3],
+        ["Visa", "document", "months", True, 3],  # editing one that exists: only the kind changes
+    ]
+
+
+def test_saving_a_renewal_sends_the_whole_form(tmp_path: Path) -> None:
+    script = (
+        RENEWALS
+        + """
+      const values = { title: " Gym ", category: "membership", provider: "", due_date: "2027-03-15", repeat_every: undefined, repeat_unit: "", amount: "", autopay: false, cancel_notice_days: "", remind_days: "", remind_target: "off", assigned_to: "", link_url: "", notes: "", maint_object_id: "" };
+      c._hFormValues = () => values;
+      c._rnOpen = () => {};
+      c._dialog = { kind: "renewal-edit", planId: "p", item: c._rnNew("p") };
+      await c._rnSave();
+      c._dialog = { kind: "renewal-edit", planId: "p", item: { ...item, object: { id: "o1" } } };
+      c._renewalBoards.p.items = [{ ...item, object: { id: "o1" } }];
+      values.maint_object_id = "o1";
+      await c._rnSave();
+      values.maint_object_id = "";
+      c._dialog = { kind: "renewal-edit", planId: "p", item };
+      await c._rnSave();
+      values.title = " ";
+      c._dialog = { kind: "renewal-edit", planId: "p", item: c._rnNew("p") };
+      await c._rnSave();
+      return [c.sent.map((msg) => msg.renewal), c._dialog !== null];
+    """
+    )
+    (added, same, unlinked), still_open = run(tmp_path, script)
+    assert added == {
+        "plan_id": "p", "title": "Gym", "category": "membership", "provider": None, "due_date": "2027-03-15", "repeat_every": None, "repeat_unit": None, "autopay": False, "amount": None,
+        "cancel_notice_days": None, "remind_days": None, "remind_target": "off", "assigned_to": None, "link_url": None, "notes": None,
+    }  # fmt: skip
+    assert "maint_object_id" not in same and same["id"] == "r1" and "plan_id" not in same
+    assert unlinked["maint_object_id"] is None and still_open
+
+
+def test_renewing_with_a_date_needs_one_when_it_does_not_repeat(tmp_path: Path) -> None:
+    script = (
+        RENEWALS
+        + """
+      const save = async (over, values, resume = false) => { c._dialog = { kind: "renewal-renew", planId: "p", item: { ...item, ...over }, resume }; c._hFormValues = () => values; await c._rnRenewSave(); };
+      await save({ repeat_label: null }, { next_date: "", amount: "" });
+      await save({ repeat_label: null }, { next_date: "2037-03-15", amount: "165" });
+      await save({}, { next_date: "", amount: "" });
+      await save({ repeat_label: null, active: false }, { next_date: "2030-01-01" }, true);
+      return c.sent;
+    """
+    )
+    assert run(tmp_path, script) == [
+        {"type": "taskdragon/renewal_renew", "renewal_id": "r1", "due_date": "2027-03-15", "amount": 165, "next_date": "2037-03-15"},
+        {"type": "taskdragon/renewal_renew", "renewal_id": "r1", "due_date": "2027-03-15", "amount": None},
+        {"type": "taskdragon/renewal_resume", "renewal_id": "r1", "next_date": "2030-01-01"},
+    ]

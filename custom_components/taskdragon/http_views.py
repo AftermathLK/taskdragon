@@ -1,4 +1,4 @@
-"""Authenticated HTTP endpoints: maintenance documents, service records, Mealie recipe images and backups.
+"""Authenticated HTTP endpoints: maintenance and renewal documents, service records, Mealie recipe images and backups.
 
 The card uploads with ``hass.fetchWithAuth`` and opens files through
 short-lived signed paths (``auth/sign_path``), so every request carries a
@@ -130,7 +130,7 @@ class DocumentUploadView(HomeAssistantView):
                     payload.extend(chunk)
                     if len(payload) > MAX_UPLOAD_BYTES:
                         return web.json_response({"code": "too_large", "message": "Files can be at most 15 MB"}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
-            elif part.name in ("object_id", "task_id", "event_id", "category", "title"):
+            elif part.name in ("object_id", "task_id", "event_id", "renewal_id", "category", "title"):
                 fields[part.name] = (await _read_field(part))[:200]
             else:
                 await _drain(part)
@@ -143,10 +143,25 @@ class DocumentUploadView(HomeAssistantView):
                 status=HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
             )
         try:
+            runtime = coordinator.maintenance
+            if fields.get("renewal_id"):
+                await coordinator.renewals.view(fields["renewal_id"], actor)  # before anything is stored: is it theirs to add to?
+                document = await coordinator.renewals.add_document(
+                    {
+                        "renewal_id": fields["renewal_id"],
+                        "title": fields.get("title") or None,
+                        "kind": "file",
+                        "sha256": await runtime.store_file(bytes(payload)),
+                        "filename": safe_filename(filename, DOC_CONTENT_TYPES[content_type]),
+                        "content_type": content_type,
+                        "size": len(payload),
+                    },
+                    actor,
+                )
+                return self.json({k: document[k] for k in ("id", "renewal_id", "title", "kind", "filename", "content_type", "size", "created_at")})
             await coordinator.planner.authorize(actor, mobjects=[fields.get("object_id")], mtasks=[fields.get("task_id")])
             if not fields.get("object_id"):
                 raise PlannerError("invalid", "Pick an object for the document")
-            runtime = coordinator.maintenance
             sha = await runtime.store_file(bytes(payload))
             document = await runtime.manager.add_document(
                 {
@@ -175,12 +190,15 @@ class DocumentView(HomeAssistantView):
 
     async def get(self, request: web.Request, doc_id: str) -> web.StreamResponse:
         coordinator, actor = await _context(request)
+        document = await coordinator.db.row(MDOCS, doc_id)
         try:
-            await coordinator.planner.authorize(actor, mdocs=[doc_id])
+            if document is None:
+                document = await coordinator.renewals.document(doc_id, actor)
+            else:
+                await coordinator.planner.authorize(actor, mdocs=[doc_id])
         except PlannerError as err:
             return _error(err)
-        document = await coordinator.db.row(MDOCS, doc_id)
-        if document is None or document["kind"] != "file" or document["content_type"] not in DOC_CONTENT_TYPES:
+        if document["kind"] != "file" or document["content_type"] not in DOC_CONTENT_TYPES:
             raise web.HTTPNotFound()
         runtime = coordinator.maintenance
         try:

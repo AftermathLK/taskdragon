@@ -17,17 +17,19 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 
 from .const import (
+    ARCHETYPE_RENEWALS,
     BUCKETS,
     DOMAIN,
     LOW_ACTIONS,
     PRIORITIES,
+    RENEWAL_ACTIVE,
     SNOOZE_RULE_TYPES,
     STATUS_COMPLETED,
     STOCK_STATES,
 )
 from .backup_manager import BackupError
 from .coordinator import TaskDragonCoordinator
-from .database import MOBJECTS, MTASKS
+from .database import MOBJECTS, MTASKS, RENEWALS
 from .mealie_client import MealieError
 from .planner import Actor, PlannerError
 from .websocket_api import run_brain_dump
@@ -46,6 +48,7 @@ SERVICE_CREATE_TRIP = "create_trip"
 SERVICE_COMPLETE_MAINTENANCE = "complete_maintenance"
 SERVICE_LOG_SALT = "log_salt_level"
 SERVICE_CREATE_BACKUP = "create_backup"
+SERVICE_MARK_RENEWED = "mark_renewed"
 
 PARSE_SCHEMA = vol.Schema(
     {
@@ -121,6 +124,13 @@ SALT_SCHEMA = vol.Schema(
         vol.Required("kind"): vol.In(("fill", "level", "empty")),
         vol.Optional("level"): vol.Coerce(float),
         vol.Optional("bags"): vol.Coerce(float),
+    }
+)
+RENEWED_SCHEMA = vol.Schema(
+    {
+        vol.Required("renewal"): cv.string,
+        vol.Optional("next_date"): cv.date,
+        vol.Optional("amount"): vol.All(vol.Coerce(float), vol.Range(min=0)),
     }
 )
 TRIP_SCHEMA = vol.Schema(
@@ -327,6 +337,17 @@ def async_register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(DOMAIN, SERVICE_COMPLETE_MAINTENANCE, complete_maintenance, MAINT_COMPLETE_SCHEMA, SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, SERVICE_LOG_SALT, log_salt_level, SALT_SCHEMA, SupportsResponse.OPTIONAL)
 
+    async def mark_renewed(call: ServiceCall) -> ServiceResponse:
+        coordinator = _coordinator(hass)
+        actor = await coordinator.actor_for_user_id(call.context.user_id)
+        renewal = await _resolve_renewal(coordinator, call.data["renewal"], actor)
+        price = {"amount": call.data["amount"]} if "amount" in call.data else {}
+        await _run(coordinator.renewals.renew(renewal["id"], actor, next_date=call.data.get("next_date"), **price))
+        current = await coordinator.renewals.view(renewal["id"], actor)
+        return {"renewal_id": current["id"], "title": current["title"], "due_date": current["due_date"]}
+
+    hass.services.async_register(DOMAIN, SERVICE_MARK_RENEWED, mark_renewed, RENEWED_SCHEMA, SupportsResponse.OPTIONAL)
+
     async def create_backup(call: ServiceCall) -> ServiceResponse:
         """A portable snapshot into <config>/backups/taskdragon (e.g. before an update); old ones are pruned.
 
@@ -386,6 +407,17 @@ async def _resolve_maintenance_object(coordinator: TaskDragonCoordinator, ref: s
     if len(matches) == 1:
         return matches[0]
     raise ServiceValidationError(f"No single maintenance object matches '{ref}'")
+
+
+async def _resolve_renewal(coordinator: TaskDragonCoordinator, ref: str, actor: Actor) -> dict[str, Any]:
+    """An active renewal by id or by a title only one of them has."""
+    needle = ref.strip()
+    plans = [p["id"] for p in await coordinator.planner.accessible_plans(actor) if p["archetype"] == ARCHETYPE_RENEWALS]
+    rows = await coordinator.db.rows(RENEWALS, {"plan_id": plans, "status": RENEWAL_ACTIVE})
+    matches = [row for row in rows if row["id"] == needle] or [row for row in rows if row["title"].lower() == needle.lower()]
+    if len(matches) == 1:
+        return matches[0]
+    raise ServiceValidationError(f"No single renewal matches '{ref}'")
 
 
 async def _run(coro):

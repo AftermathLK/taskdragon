@@ -8,7 +8,7 @@ can be unit tested without a Home Assistant installation.
 from __future__ import annotations
 
 DOMAIN = "taskdragon"
-VERSION = "1.6.9"
+VERSION = "1.7.0"
 
 DB_FILENAME = "taskdragon.db"
 
@@ -131,6 +131,7 @@ ARCHETYPE_MAINTENANCE = "home_maintenance"
 ARCHETYPE_PACKING = "packing_trips"
 ARCHETYPE_PANTRY = "pantry_spices"
 ARCHETYPE_HOARD = "wishlist_hoard"
+ARCHETYPE_RENEWALS = "renewals"
 ARCHETYPES = (
     ARCHETYPE_QUICK,
     ARCHETYPE_DAILY,
@@ -140,6 +141,7 @@ ARCHETYPES = (
     ARCHETYPE_PACKING,
     ARCHETYPE_PANTRY,
     ARCHETYPE_HOARD,
+    ARCHETYPE_RENEWALS,
 )
 # Archetypes whose items are "tasks" (as opposed to shopping/pantry/packing items)
 ACTIONABLE_ARCHETYPES = (ARCHETYPE_QUICK, ARCHETYPE_DAILY, ARCHETYPE_PROJECTS, ARCHETYPE_MAINTENANCE)
@@ -371,3 +373,14 @@ UPCITEMDB_URL = "https://api.upcitemdb.com/prod/trial/lookup"
 SLICKDEALS_RSS_URL = "https://slickdeals.net/newsearch.php"
 REDDIT_SEARCH_URL = "https://www.reddit.com/r/{subs}/search.json"
 REDDIT_DEAL_SUBS = ("buildapcsales", "deals")
+
+# ---------------------------------------------------------------------------
+# Renewals (subscriptions, policies, registrations, documents)
+# ---------------------------------------------------------------------------
+RENEWAL_WARRANTY = "warranty"
+RENEWAL_CATEGORIES = ("subscription", "membership", "insurance", "registration", RENEWAL_WARRANTY, "document", "other")
+RENEWAL_UNITS = ("weeks", "months", "years")
+RENEWAL_ACTIVE = "active"
+RENEWAL_CANCELLED = "cancelled"
+RENEWAL_EXPIRED = "expired"  # a warranty that ran out
+EVENT_RENEWAL_DUE = "taskdragon_renewal_due"

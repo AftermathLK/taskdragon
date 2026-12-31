@@ -84,6 +84,8 @@ PERSON_FIELDS = (
     ("maint_events", "person_entity_id"),
     ("hoard_sections", "gift_for_person_id"),
     ("hoard_items", "gift_for_person_id"),
+    ("renewals", "assigned_to"),
+    ("renewal_events", "person_entity_id"),
 )
 SECRET_NAME_RE = re.compile(r"^[a-z0-9_.-]{1,64}$")
 MAX_SECRET_BYTES = 4096
@@ -389,7 +391,7 @@ class BackupManager:
     @staticmethod
     def _documents(tables: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
         docs: dict[str, dict[str, Any]] = {}
-        for row in (tables.get("maint_documents") or {}).get("rows", []):
+        for row in [row for table in ("maint_documents", "renewal_documents") for row in (tables.get(table) or {}).get("rows", [])]:
             sha = row.get("sha256")
             if row.get("kind") != "file" or not isinstance(sha, str) or not SHA_RE.match(sha):
                 continue
@@ -453,7 +455,7 @@ class BackupManager:
         by_user = {p["user_id"]: p for p in people if p.get("user_id")}
         names: dict[str, str] = {}
         referenced: set[str] = set()
-        for table in ("completion_logs", "maint_events"):
+        for table in ("completion_logs", "maint_events", "renewal_events"):
             for row in rows(table):
                 if row.get("user_id"):
                     referenced.add(row["user_id"])
@@ -531,6 +533,9 @@ class BackupManager:
             add("sensor", row.get("sensor_entity_id"), "tasks", row.get("uid"), "sensor_entity_id")
             if str(row.get("remind_target") or "").startswith("notify."):
                 add("notify_service", row.get("remind_target"), "tasks", row.get("uid"), "remind_target")
+        for row in rows("renewals"):
+            if str(row.get("remind_target") or "").startswith("notify."):
+                add("notify_service", row.get("remind_target"), "renewals", row.get("id"), "remind_target")
         for row in rows("snooze_rules"):
             config = _json_cell(row.get("config"), {})
             if isinstance(config, Mapping):
@@ -563,8 +568,9 @@ class BackupManager:
                 add("notify_service", settings.get("notify_service"), "plans", row.get("id"), "settings.notify_service")
                 add("mealie_shopping_list", settings.get("mealie_list_id"), "plans", row.get("id"), "settings.mealie_list_id")
                 add("zone", settings.get("zone_entity_id"), "plans", row.get("id"), "settings.zone_entity_id")
-                if str(settings.get("use_by_target") or "").startswith("notify."):
-                    add("notify_service", settings["use_by_target"], "plans", row.get("id"), "settings.use_by_target")
+                for key in ("use_by_target", "renew_target"):
+                    if str(settings.get(key) or "").startswith("notify."):
+                        add("notify_service", settings[key], "plans", row.get("id"), f"settings.{key}")
         options = self._options()
         add("weather", options.get("weather_entity"), "options", None, "weather_entity")
         add("notify_service", options.get("maintenance_notify_service"), "options", None, "maintenance_notify_service")

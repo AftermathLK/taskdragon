@@ -407,6 +407,24 @@
         }
       }
     },
+    "mark_renewed": {
+      "name": "Mark renewed",
+      "description": "Mark a subscription, policy, registration or document as renewed, which moves it to its next date.",
+      "fields": {
+        "renewal": {
+          "name": "Renewal",
+          "description": "Its name (e.g. Car registration) or id."
+        },
+        "next_date": {
+          "name": "Next date",
+          "description": "The new date. Leave empty to use how often it renews; something that doesn't repeat, like a passport, needs one."
+        },
+        "amount": {
+          "name": "Price",
+          "description": "What it costs from now on, if that changed."
+        }
+      }
+    },
     "create_backup": {
       "name": "Create portable backup",
       "description": "Write an TaskDragon portable backup (.zip with the database, a JSON dump, documents and the standalone bridge map) to /config/backups/taskdragon and prune old snapshots. Administrators only."

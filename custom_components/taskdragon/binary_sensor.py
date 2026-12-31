@@ -1,8 +1,8 @@
 """Native Home Assistant binary sensors: household problem flags for state-based automations.
 
 On while any household task is overdue, any maintenance task is overdue or
-triggered, any pantry item is low or out, or a water softener's salt is below
-its warning level. Built from the same household snapshot as the sensors, so
+triggered, any pantry item is low or out, a renewal is overdue or has its last day
+to cancel coming up, or a water softener's salt is below its warning level. Built from the same household snapshot as the sensors, so
 private plans, wishlists and templates never count.
 """
 
@@ -30,6 +30,7 @@ Stats = dict[str, Any]
 @dataclass(frozen=True, kw_only=True)
 class TaskDragonBinaryDescription(BinarySensorEntityDescription):
     is_on_fn: Callable[[Stats], bool]
+    attrs_fn: Callable[[Stats], dict[str, Any]] | None = None
 
 
 HOUSEHOLD_FLAGS: tuple[TaskDragonBinaryDescription, ...] = (
@@ -53,6 +54,14 @@ HOUSEHOLD_FLAGS: tuple[TaskDragonBinaryDescription, ...] = (
         icon="mdi:basket-unfill",
         device_class=BinarySensorDeviceClass.PROBLEM,
         is_on_fn=lambda s: s["pantry"]["low"] + s["pantry"]["out"] > 0,
+    ),
+    TaskDragonBinaryDescription(
+        key="renewals_attention",
+        name="Renewals need attention",
+        icon="mdi:calendar-sync-outline",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        is_on_fn=lambda s: s["renewals"]["overdue"] + s["renewals"]["to_decide"] > 0,
+        attrs_fn=lambda s: {"overdue": s["renewals"]["overdue_items"], "to_decide": s["renewals"]["to_decide_items"]},
     ),
 )
 
@@ -79,6 +88,11 @@ class TaskDragonBinarySensor(StatsEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool | None:
         return self.entity_description.is_on_fn(self.stats) if self.stats else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        attrs = self.entity_description.attrs_fn
+        return attrs(self.stats) if self.stats and attrs else None
 
 
 class SaltLowBinarySensor(StatsEntity, BinarySensorEntity):

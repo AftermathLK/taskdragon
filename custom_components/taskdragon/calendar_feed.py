@@ -16,6 +16,8 @@ a read-only calendar:
 * Maintenance plans show each task's next due date, and the day each object's
   warranty expires, as all-day events.
 * Packing plans also show their trips, from start to end date.
+* Renewal lists show each renewal's date and its coming ones, and the last day to cancel for the
+  current one unless somebody already decided to keep it. Prices are left out.
 
 Cook and prep tasks made from Mealie meal plans live on the chores plan, so
 planned meals appear on that plan's calendar.
@@ -28,7 +30,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any
 
-from . import recurrence
+from . import recurrence, renewals
 from .const import (
     ARCHETYPE_DAILY,
     ARCHETYPE_HOARD,
@@ -36,6 +38,7 @@ from .const import (
     ARCHETYPE_PANTRY,
     ARCHETYPE_PROJECTS,
     ARCHETYPE_QUICK,
+    ARCHETYPE_RENEWALS,
     RECURRENCE_CALENDAR,
     RECURRENCE_NONE,
     STATUS_COMPLETED,
@@ -50,7 +53,7 @@ MAX_REPEATS = 500  # per task and request
 NEXT_EVENT_WINDOWS = (35, HORIZON_DAYS)  # days searched for a calendar's next event
 
 # Calendars of these plans are enabled when first created; shopping and packing calendars start disabled.
-ENABLED_BY_DEFAULT = (ARCHETYPE_QUICK, ARCHETYPE_DAILY, ARCHETYPE_PROJECTS, ARCHETYPE_MAINTENANCE)
+ENABLED_BY_DEFAULT = (ARCHETYPE_QUICK, ARCHETYPE_DAILY, ARCHETYPE_PROJECTS, ARCHETYPE_MAINTENANCE, ARCHETYPE_RENEWALS)
 
 
 @dataclass(frozen=True)
@@ -177,6 +180,26 @@ def maintenance_events(
         if _overlaps(event, start, end, tz):
             events.append(event)
     return sort_events(events, tz)
+
+
+def renewal_events(rows: Iterable[Mapping[str, Any]], *, tz: tzinfo, today: date, start: datetime, end: datetime) -> list[FeedEvent]:
+    """All-day events for active renewals (rows of the ``renewals`` table)."""
+    until = min(end.astimezone(tz).date(), today + timedelta(days=HORIZON_DAYS))
+    events = []
+    for row in rows:
+        due = parse_date(row.get("due_date"))
+        if due is None:
+            continue
+        repeating = renewals.repeats(row)
+        parts = [str(row.get("provider") or ""), "On autopay" if row.get("autopay") else ""]
+        description = " · ".join(part for part in parts if part) or None
+        for day in dict.fromkeys([due, *renewals.due_dates(row, due, until)][:MAX_REPEATS]):
+            summary = f"{row['title']}: {renewals.verb(row)}"
+            events.append(FeedEvent(f"renewal-{row['id']}", summary, day, day + timedelta(days=1), description, day.isoformat() if repeating else None))
+        last = renewals.cancel_by(row)
+        if last is not None and not renewals.kept(row):
+            events.append(FeedEvent(f"renewal-cancel-{row['id']}", f"{row['title']}: last day to cancel", last, last + timedelta(days=1), description))
+    return sort_events([event for event in events if _overlaps(event, start, end, tz)], tz)
 
 
 def next_event(events: Iterable[FeedEvent], now: datetime, tz: tzinfo) -> FeedEvent | None:

@@ -151,6 +151,7 @@ async def ws_board(hass, connection, msg, coordinator, actor):
     board = await _manager(coordinator).board(msg["plan_id"], actor)
     board["people"] = coordinator.people_for(actor)
     board["me"] = coordinator.person_for_user(actor.user_id)
+    board["renewals"] = await coordinator.renewals.linked(msg["plan_id"], actor)
     return board
 
 

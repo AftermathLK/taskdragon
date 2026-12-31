@@ -14,7 +14,7 @@
  * inject markup or script into the dashboard.
  */
 
-const TD_VERSION = "1.6.9";
+const TD_VERSION = "1.7.0";
 
 /* The TaskDragon emblem (an ouroboros dragon) as a Home Assistant icon set, so
  * `taskdragon:dragon` works in the sidebar, in <ha-icon> and in this card. */
@@ -53,6 +53,7 @@ const ARCHETYPES = {
   home_maintenance: { label: "Home maintenance & assets", icon: "mdi:tools", hint: "Objects, intervals, sensor triggers, parts, documents, NFC & QR." },
   pantry_spices: { label: "Pantry & spices", icon: "mdi:shaker-outline", hint: "In stock / low / out with restock actions." },
   wishlist_hoard: { label: "Wishlist, gifts & price tracker", icon: "mdi:treasure-chest-outline", hint: "Concept tags, multi-store price tracking, gift lists with stealth mode, in-store scan." },
+  renewals: { label: "Renewals", icon: "mdi:calendar-sync-outline", hint: "Subscriptions, policies, registrations and documents, with last days to cancel." },
 };
 const ACTIONABLE = new Set(["quick_list", "daily_chores", "projects_diy", "home_maintenance"]);
 const PACKING_GROUPS = ["Clothes", "Toiletries", "Tech", "Kids Gear", "Documents", "Food & Snacks", "Gear"];
@@ -64,7 +65,7 @@ const ICON_CHOICES = [
   "mdi:party-popper", "mdi:baby-carriage", "mdi:dog-side", "mdi:cat", "mdi:school-outline",
   "mdi:briefcase-outline", "mdi:laptop", "mdi:cash", "mdi:heart-pulse", "mdi:dumbbell",
   "mdi:book-open-variant", "mdi:music", "mdi:lightbulb-outline", "mdi:star-outline", "mdi:calendar-check",
-  "mdi:shaker-outline", "mdi:treasure-chest-outline",
+  "mdi:shaker-outline", "mdi:treasure-chest-outline", "mdi:calendar-sync-outline",
 ];
 const WEEKDAYS = [
   ["MO", "Mon"],
@@ -287,7 +288,7 @@ function asError(err) {
 /** Text boxes that keep what is typed in them when the card redraws or a save fails. */
 const DRAFT_FIELDS =
   "[data-quick-input],[data-shop-input],[data-trip-input],[data-bom-input],[data-bom-qty],[data-pantry-input],[data-new-section],[data-section-input]," +
-  "[data-subtask-for],[data-seasoning-input],[data-hoard-input],[data-hurl],[data-hrecord],[data-hrecord-store],[data-hsel],.msettings-form [name]";
+  "[data-subtask-for],[data-seasoning-input],[data-hoard-input],[data-hurl],[data-hrecord],[data-hrecord-store],[data-hsel],[data-rnlink],.msettings-form [name]";
 
 const draftKey = (el) => {
   const data = Object.entries(el.dataset).filter(([key]) => key !== "focus").sort(([a], [b]) => (a < b ? -1 : 1));
@@ -306,7 +307,7 @@ const ONCE_ACTIONS = new Set(
    history-add bom-push claim clear-completed mealie-sync m-complete m-complete-save m-skip m-bulk m-object-save m-task-save m-part-save m-link-save
    m-salt-fill-save m-salt-level m-salt-empty m-save-settings m-apply-rec r-add r-review-save r-plan-save s-use s-restock s-restock-custom s-link-save
    h-save h-section-save h-next h-status h-purchase-save h-record h-url-add h-url-sel h-scan-add h-scan-bought h-scan-gift-save h-settings-save
-   h-deal-promote h-deal-dismiss`.split(/\s+/),
+   h-deal-promote h-deal-dismiss rn-save rn-renew rn-renew-save rn-keep rn-cancel rn-resume rn-link-add`.split(/\s+/),
 );
 const ONCE_HOLD_MS = 800;
 
@@ -1102,6 +1103,53 @@ const HOARD_STYLES = `
 `;
 
 /* ------------------------------------------------------------------ */
+/* Renewals: constants & styles                                        */
+/* ------------------------------------------------------------------ */
+
+/** [key, label, icon, what a new one starts with]. */
+const RENEWAL_KINDS = [
+  ["subscription", "Subscription", "mdi:credit-card-sync-outline", { repeat_every: 1, repeat_unit: "months", autopay: true, remind_days: 3 }],
+  ["membership", "Membership", "mdi:card-account-details-star-outline", { repeat_every: 1, repeat_unit: "years", autopay: true, remind_days: 14 }],
+  ["insurance", "Insurance policy", "mdi:shield-home-outline", { repeat_every: 1, repeat_unit: "years", autopay: false, remind_days: 30 }],
+  ["registration", "Vehicle or registration", "mdi:car-info", { repeat_every: 1, repeat_unit: "years", autopay: false, remind_days: 30 }],
+  ["warranty", "Warranty", "mdi:shield-check-outline", { repeat_every: 1, repeat_unit: "", autopay: false, remind_days: 30 }],
+  ["document", "ID or document", "mdi:passport", { repeat_every: 1, repeat_unit: "", autopay: false, remind_days: 90 }],
+  ["other", "Something else", "mdi:calendar-sync-outline", { repeat_every: 1, repeat_unit: "years", autopay: false, remind_days: 14 }],
+];
+const RENEWAL_EVENTS = { renewed: "Renewed", auto: "Renewed by itself", cancelled: "Stopped tracking", expired: "Ran out", resumed: "Tracked again" };
+const RENEWAL_SOON_DAYS = 30;
+/** List types that don't hold tasks. */
+const NO_TASKS = new Set(["pantry_spices", "wishlist_hoard", "renewals"]);
+
+const RENEWAL_STYLES = `
+.rnew { display: flex; flex-direction: column; gap: 10px; }
+.rn-cost { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; padding: 12px 14px; border-radius: var(--td-radius); background: var(--td-container); }
+.rn-cost .big { font-size: 1.25rem; font-weight: 600; }
+.rn-cost .lastdone { margin: 0; }
+.rn-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 12px 14px; border-radius: var(--td-radius); background: var(--td-container); cursor: pointer; border: 1px solid transparent; }
+.rn-row:hover { border-color: color-mix(in srgb, var(--td-accent) 55%, var(--td-divider)); }
+.rn-row.ended { opacity: .75; }
+.rn-row > ha-icon { color: var(--td-muted); --mdc-icon-size: 24px; }
+.rn-row .rn-title { font: inherit; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; background: none; border: none; padding: 0; color: var(--td-text); text-align: left; cursor: pointer; }
+.rn-row .rn-title small { font-weight: 400; color: var(--td-muted); }
+.rn-row .rn-when { font-size: .85rem; color: var(--td-muted); }
+.rn-row .rn-when.bad, .rn-facts .bad { color: var(--td-danger); font-weight: 600; }
+.rn-row .rn-when.warn, .rn-facts .warn { color: color-mix(in srgb, var(--td-warn) 75%, var(--td-text)); font-weight: 600; }
+.rn-row .rn-price { font-weight: 600; text-align: right; white-space: nowrap; }
+.rn-row .rn-foot { grid-column: 2 / -1; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.rn-row .rn-foot:empty { display: none; }
+.rn-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: .92rem; }
+.rn-facts .k { color: var(--td-muted); }
+.rn-facts .v { overflow-wrap: anywhere; }
+.rn-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rn-every { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 8px; }
+.rn-more > summary { cursor: pointer; font-size: .875rem; font-weight: 500; color: var(--td-muted); padding: 6px 4px; }
+.rn-more > div { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.rn-warranty { display: flex; gap: 10px; align-items: center; padding: 6px 4px; border-top: 1px solid var(--td-divider); }
+.rn-warranty .grow { flex: 1; min-width: 0; }
+`;
+
+/* ------------------------------------------------------------------ */
 /* Styles                                                              */
 /* ------------------------------------------------------------------ */
 
@@ -1660,8 +1708,10 @@ class TaskDragonCard extends HTMLElement {
       const tab = this._currentTab();
       if (this._idx.plans.get(tab)?.archetype === "home_maintenance" && this._maintData(tab)) this._queueMaintLoad(tab);
       if (this._idx.plans.get(tab)?.archetype === "wishlist_hoard" && this._hData(tab)) this._queueHoardLoad(tab);
+      if (this._idx.plans.get(tab)?.archetype === "renewals" && this._rnData(tab)) this._queueRenewalLoad(tab);
       this._mDeepLink();
       this._hDeepLink();
+      this._rnDeepLink();
       this._tDeepLink();
     });
   }
@@ -1867,7 +1917,7 @@ class TaskDragonCard extends HTMLElement {
     const root = this.shadowRoot;
     if (this._scan) this._scanStop(); // the camera overlay lives in the shell being replaced
     const style = document.createElement("style");
-    style.textContent = STYLES + MAINT_STYLES + RECIPE_STYLES + SCAN_STYLES + COOK_STYLES + SETTINGS_STYLES + HOARD_STYLES;
+    style.textContent = STYLES + MAINT_STYLES + RECIPE_STYLES + SCAN_STYLES + COOK_STYLES + SETTINGS_STYLES + HOARD_STYLES + RENEWAL_STYLES;
     const container = document.createElement("div");
     setHTML(
       container,
@@ -1924,6 +1974,7 @@ class TaskDragonCard extends HTMLElement {
     const title = this._config.title ?? (this._config.plan ? this._visiblePlans()[0]?.name || "TaskDragon" : "TaskDragon");
     const hoardTab = this._idx.plans.get(tab)?.archetype === "wishlist_hoard";
     const maintTab = this._idx.plans.get(tab)?.archetype === "home_maintenance";
+    const renewalTab = this._idx.plans.get(tab)?.archetype === "renewals";
     const searching = !!(this._ui.searchOpen || this._ui.search);
     const people = this._filtersByPerson(tab) ? this._board.people || [] : [];
     const peopleHtml = people.map((p) => {
@@ -1949,7 +2000,7 @@ class TaskDragonCard extends HTMLElement {
         </div>`,
     );
     this._placeMenus(root.querySelector(".td-header"));
-    root.querySelector(".td-brain").hidden = !this._config.show_brain_dump || hoardTab || maintTab;
+    root.querySelector(".td-brain").hidden = !this._config.show_brain_dump || hoardTab || maintTab || renewalTab;
     root.querySelector(".td-filters").hidden = !searching;
   }
 
@@ -1964,6 +2015,7 @@ class TaskDragonCard extends HTMLElement {
     if (tab.plan) {
       if (tab.plan.archetype === "home_maintenance") return this._maintCount(tab.key);
       if (tab.plan.archetype === "wishlist_hoard") return this._hData(tab.key) ? this._hAttention(this._hData(tab.key)) || null : null;
+      if (tab.plan.archetype === "renewals") return this._board.renewals?.[tab.key] || null;
       if (tab.plan.archetype === "pantry_spices" || tab.plan.archetype === "packing_trips") return null;
       return open(tab.key);
     }
@@ -2522,6 +2574,8 @@ class TaskDragonCard extends HTMLElement {
         return this._pantryHtml(plan);
       case "wishlist_hoard":
         return this._hoardHtml(plan);
+      case "renewals":
+        return this._renewalsHtml(plan);
       default:
         return this._section(plan.name, "mdi:format-list-checks", tasks.filter((t) => this._visible(t)));
     }
@@ -2918,7 +2972,7 @@ class TaskDragonCard extends HTMLElement {
         <select data-bulk="assign" ${off} aria-label="Assign"><option value="">Assign…</option><option value="pool">Household pool</option>
           ${people.map((p) => html`<option value="${p.entity_id}">${p.name}</option>`)}</select>
         <select data-bulk="move" ${off} aria-label="Move"><option value="">Move to…</option>
-          ${this._activePlans().filter((p) => p.archetype !== "pantry_spices" && p.archetype !== "wishlist_hoard").map((p) => html`<option value="${p.id}">${p.name}</option>`)}</select>
+          ${this._activePlans().filter((p) => !NO_TASKS.has(p.archetype)).map((p) => html`<option value="${p.id}">${p.name}</option>`)}</select>
         <select data-bulk="priority" ${off} aria-label="Priority"><option value="">Priority…</option>${PRIORITIES.map((p) => html`<option>${p}</option>`)}</select>
         <button class="btn small danger" data-action="bulk-do" data-id="delete" ${off}>Delete</button>
         <span class="grow" style="flex:1"></span>
@@ -3518,6 +3572,7 @@ class TaskDragonCard extends HTMLElement {
     const parts = mb.parts.filter((p) => p.object_id === obj.id || (p.bound_tasks || []).some((id) => taskIds.has(id)));
     const parent = obj.parent_object_id ? this._mIdx(mb).objects.get(obj.parent_object_id) : null;
     const children = mb.objects.filter((o) => o.parent_object_id === obj.id);
+    const renewals = (mb.renewals || []).filter((r) => r.object_id === obj.id);
     const history = this._mHistory?.[obj.id] || mb.events.filter((e) => e.object_id === obj.id);
     const filtered = history.filter((e) => {
       if (ui.histTask && e.task_id !== ui.histTask) return false;
@@ -3556,6 +3611,7 @@ class TaskDragonCard extends HTMLElement {
       </div>
       ${obj.notes ? html`<div class="mcallout"><ha-icon icon="mdi:information-outline"></ha-icon><span class="grow" data-markdown="${obj.notes}"></span></div>` : ""}
       ${children.length ? html`<div class="scope-bar">${children.map((c) => html`<button class="chip" data-action="m-object" data-id="${c.id}">${c.name} ${c.code}</button>`)}</div>` : ""}
+      ${renewals.length ? html`<div class="scope-bar">${renewals.map((r) => html`<button class="chip" data-action="rn-goto" data-plan="${r.plan_id}" data-id="${r.id}"><ha-icon icon="mdi:calendar-sync-outline"></ha-icon>${r.title}: ${r.verb} ${this._rnDay(r.due_date)}</button>`)}</div>` : ""}
       ${this._mAccordion(
         "tasks",
         "Tasks",
@@ -6681,6 +6737,515 @@ class TaskDragonCard extends HTMLElement {
     this._showToast("That wishlist item isn't available — it was deleted or isn't shared with you");
   }
 
+  /* ---------------- Renewals: data ---------------- */
+
+  _rnPlanId() {
+    const tab = this._currentTab();
+    return this._idx.plans.get(tab)?.archetype === "renewals" ? tab : null;
+  }
+
+  _rnData(planId) {
+    return (this._renewalBoards || {})[planId];
+  }
+
+  _queueRenewalLoad(planId) {
+    clearTimeout(this._renewalTimer);
+    this._renewalTimer = setTimeout(() => this._loadRenewals(planId), 120);
+  }
+
+  async _loadRenewals(planId) {
+    if (!planId || !this._store) return null;
+    try {
+      const board = await this._store.call({ type: "taskdragon/renewal_board", plan_id: planId });
+      this._renewalBoards = { ...(this._renewalBoards || {}), [planId]: board };
+      this._renewalError = null;
+    } catch (err) {
+      this._renewalError = err.message || String(err);
+    }
+    if (this._renewalPending === planId) this._renewalPending = null;
+    if (this._currentTab() === planId) this._renderBody();
+    this._rnSyncDialog(planId);
+    return this._rnData(planId);
+  }
+
+  /** Keep an open renewal showing the latest data after a reload. */
+  _rnSyncDialog(planId) {
+    const d = this._dialog;
+    if (d?.kind !== "renewal-detail" || d.planId !== planId) return;
+    const fresh = this._rnItem(planId, d.item.id);
+    if (!fresh) return this._closeDialog();
+    d.item = fresh;
+    this._renderDialog();
+    this._rnLoadHistory(d);
+  }
+
+  _rnItem(planId, id) {
+    const board = this._rnData(planId);
+    return [...(board?.items || []), ...(board?.ended || [])].find((item) => item.id === id) || null;
+  }
+
+  _rnKind(item) {
+    return RENEWAL_KINDS.find(([key]) => key === item.category) || RENEWAL_KINDS[RENEWAL_KINDS.length - 1];
+  }
+
+  _rnMoney(value, board) {
+    if (value === null || value === undefined || value === "") return "";
+    const currency = board?.currency || "$";
+    const digits = Number.isInteger(Number(value)) ? 0 : 2;
+    const text = Number(value).toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: 2 });
+    return currency.length === 1 ? `${currency}${text}` : `${text} ${currency}`;
+  }
+
+  /** "Mar 5", with the year when it isn't this one. */
+  _rnDay(iso) {
+    return iso.slice(0, 4) === this._today().slice(0, 4) ? monthDay(iso) : fullDate(iso);
+  }
+
+  /** "Renews in 12 days", "Expired 3 days ago", "Due today". */
+  _rnWhen(item) {
+    const word = { renews: "Renews", due: "Due", expires: "Expires" }[item.verb] || "Due";
+    const days = (n) => `${n} ${n === 1 ? "day" : "days"}`;
+    if (item.days_left < 0 && item.verb === "renews") return "Renews today"; // on its way to the next date
+    if (item.days_left < 0) return item.verb === "expires" ? `Expired ${days(-item.days_left)} ago` : `${days(-item.days_left)} overdue`;
+    return item.days_left === 0 ? `${word} today` : item.days_left === 1 ? `${word} tomorrow` : `${word} in ${days(item.days_left)}`;
+  }
+
+  /** "Cancel by Mar 1 (5 days left)", while that is still possible and nobody decided to keep it. */
+  _rnCancelBy(item) {
+    if (!item.can_cancel) return "";
+    const left = item.cancel_days_left;
+    return `Cancel by ${this._rnDay(item.cancel_by)} (${left === 0 ? "last day" : left === 1 ? "1 day left" : `${left} days left`})`;
+  }
+
+  /* ---------------- Renewals: list ---------------- */
+
+  _renewalsHtml(plan) {
+    const board = this._rnData(plan.id);
+    if (!board) {
+      if (this._renewalError) {
+        return html`<div class="empty">Renewals are unavailable: ${this._renewalError} <button class="link" data-action="rn-retry" data-id="${plan.id}">Retry</button></div>`;
+      }
+      if (this._renewalPending !== plan.id) {
+        this._renewalPending = plan.id;
+        this._queueRenewalLoad(plan.id);
+      }
+      return html`<div class="empty">Loading renewals…</div>`;
+    }
+    const words = (this._ui.search || "").trim().toLowerCase();
+    const matches = (item) =>
+      !words || [item.title, item.provider, item.notes, this._rnKind(item)[1], item.object?.name].some((text) => String(text || "").toLowerCase().includes(words));
+    const filters = [
+      ["all", "All", () => true],
+      ["soon", "Expiring soon", (item) => item.needs_action || item.days_left <= RENEWAL_SOON_DAYS],
+      ["autopay", "Autopay", (item) => item.autopay],
+      ["manual", "By hand", (item) => !item.autopay && (item.repeat_label || item.category !== "warranty")],
+    ];
+    const filter = filters.find(([key]) => key === this._ui.renewalFilter) || filters[0];
+    const items = board.items.filter((item) => matches(item) && filter[2](item));
+    const groups = [
+      ["Needs attention", "mdi:alert-circle-outline", items.filter((item) => item.needs_action)],
+      ["Next 30 days", "mdi:calendar-clock", items.filter((item) => !item.needs_action && item.days_left <= RENEWAL_SOON_DAYS)],
+      ["Later", "mdi:calendar-arrow-right", items.filter((item) => !item.needs_action && item.days_left > RENEWAL_SOON_DAYS)],
+    ].filter(([, , list]) => list.length);
+    const ended = board.ended.filter(matches);
+    const warranties = board.warranties.filter((w) => !words || w.name.toLowerCase().includes(words));
+    const empty = board.items.length ? "Nothing matches." : "Nothing here yet. Add what renews or runs out: subscriptions, insurance, registrations, memberships, passports.";
+    return html`<div class="rnew">
+      <div class="section-head">${plan.name}<span class="grow"></span><button class="link" data-action="rn-add" data-plan="${plan.id}">+ Renewal</button></div>
+      ${this._rnCostHtml(board)}
+      ${board.items.length ? html`<div class="hpills">${filters.map(([key, label, test]) => html`<button class="chip ${key === filter[0] ? "on" : ""}" data-action="rn-filter" data-id="${key}" aria-pressed="${key === filter[0] ? "true" : "false"}">${label} <span class="n">${board.items.filter(test).length}</span></button>`)}</div>` : ""}
+      ${groups.length ? groups.map(([label, icon, list]) => html`<div class="hgroup-head"><ha-icon icon="${icon}"></ha-icon>${label}<span class="badge">${list.length}</span></div>${list.map((item) => this._rnRowHtml(board, item))}`) : html`<div class="empty">${empty}</div>`}
+      ${ended.length ? html`<details class="rn-more" ${words ? html`open` : ""}><summary>Ended (${ended.length})</summary><div>${ended.map((item) => this._rnRowHtml(board, item))}</div></details>` : ""}
+      ${warranties.length
+        ? html`<details class="rn-more" ${words ? html`open` : ""}><summary>Warranties from maintenance (${warranties.length})</summary><div>${warranties.map(
+            (w) => html`<div class="rn-warranty"><ha-icon icon="mdi:shield-check-outline"></ha-icon><button class="mlink grow" data-action="rn-object" data-plan="${w.plan_id}" data-id="${w.id}">${w.name} ${w.code}</button><span class="badge ${w.days_left <= RENEWAL_SOON_DAYS ? "today" : ""}">${this._rnDay(w.expires)}</span></div>`,
+          )}</div></details>`
+        : ""}
+    </div>`;
+  }
+
+  _rnCostHtml(board) {
+    const t = board.totals;
+    if (!t.priced) return "";
+    const manual = Math.round((t.yearly - t.autopay_yearly) * 100) / 100;
+    return html`<div class="rn-cost"><span class="big">${this._rnMoney(t.monthly, board)} a month</span><span>${this._rnMoney(t.yearly, board)} a year</span>
+      <span class="lastdone">${[
+        t.autopay_yearly && manual > 0 ? `${this._rnMoney(t.autopay_yearly, board)} a year on autopay` : t.autopay_yearly ? "All on autopay" : "",
+        t.unpriced ? `${t.unpriced} without a price` : "",
+      ].filter(Boolean).join(" · ")}</span></div>`;
+  }
+
+  _rnRowHtml(board, item) {
+    const [, label, icon] = this._rnKind(item);
+    const cancel = this._rnCancelBy(item);
+    const when = item.active
+      ? html`<div class="rn-when ${item.status === "overdue" ? "bad" : item.needs_action && item.status !== "decide" ? "warn" : ""}">${[this._rnWhen(item), this._rnDay(item.due_date), item.repeat_label, item.autopay ? "autopay" : ""].filter(Boolean).join(" · ")}</div>`
+      : html`<div class="rn-when">${item.status === "expired" ? "Ran out" : "Stopped"} ${item.ended_on ? this._rnDay(item.ended_on) : ""}</div>`;
+    return html`<div class="rn-row ${item.active ? "" : "ended"}" data-action="rn-open" data-id="${item.id}">
+      <ha-icon icon="${icon}" title="${label}"></ha-icon>
+      <div><button class="rn-title" data-action="rn-open" data-id="${item.id}">${item.title}${item.provider ? html` <small>${item.provider}</small>` : ""}</button>${when}
+        ${cancel ? html`<div class="rn-when ${item.status === "decide" ? "warn" : ""}">${cancel}</div>` : ""}</div>
+      <div class="rn-price">${this._rnMoney(item.amount, board)}</div>
+      <div class="rn-foot">${this._rnButtonsHtml(item, true)}</div>
+    </div>`;
+  }
+
+  /** The one-tap choices: on a list row only when it's time for them, in the renewal's own sheet always. */
+  _rnButtonsHtml(item, row = false) {
+    if (!item.active) return html`<button class="btn small flat" data-action="rn-resume" data-id="${item.id}"><ha-icon icon="mdi:undo-variant"></ha-icon>Track again</button>`;
+    const size = row ? "small" : "";
+    const deciding = item.can_cancel && (!row || item.status === "decide");
+    const paying = !item.autopay && item.verb === "due" && (!row || item.needs_action) && !(row && deciding);
+    return html`${deciding ? html`<button class="btn ${size}" data-action="rn-keep" data-id="${item.id}" data-due="${item.due_date}"><ha-icon icon="mdi:check"></ha-icon>Keep it</button>
+        <button class="btn ${size} flat" data-action="rn-cancel" data-id="${item.id}" data-due="${item.due_date}"><ha-icon icon="mdi:cancel"></ha-icon>I cancelled it</button>` : ""}
+      ${paying ? html`<button class="btn ${size}" data-action="rn-renew" data-id="${item.id}" data-due="${item.due_date}"><ha-icon icon="mdi:autorenew"></ha-icon>Renewed</button>` : ""}
+      ${item.verb === "expires" && item.category !== "warranty" && (!row || item.needs_action) && !(row && deciding) ? html`<button class="btn ${size}" data-action="rn-renew-with" data-id="${item.id}"><ha-icon icon="mdi:autorenew"></ha-icon>Renewed…</button>` : ""}`;
+  }
+
+  /* ---------------- Renewals: one renewal ---------------- */
+
+  _rnOpen(planId, id) {
+    const item = this._rnItem(planId, id);
+    if (!item) return;
+    const d = { kind: "renewal-detail", planId, item, history: null };
+    this._openDialog(d);
+    return this._rnLoadHistory(d);
+  }
+
+  async _rnLoadHistory(d) {
+    try {
+      const history = await this._store.call({ type: "taskdragon/renewal_history", renewal_id: d.item.id });
+      if (this._dialog !== d) return;
+      d.history = history;
+      this._renderDialog();
+    } catch (_err) {
+      /* the sheet works without its history */
+    }
+  }
+
+  _rnDetailHtml(d) {
+    const board = this._rnData(d.planId);
+    const item = d.item;
+    const [, label, icon] = this._rnKind(item);
+    const cancel = this._rnCancelBy(item);
+    const person = item.assigned_to ? this._person(item.assigned_to).name : "";
+    const row = (key, value, cls = "") => (value ? html`<span class="k">${key}</span><span class="v ${cls}">${value}</span>` : "");
+    const notice = item.cancel_notice_days ? (item.kept ? "Keeping it this time" : cancel || `Too late for ${this._rnDay(item.due_date)} (it was ${this._rnDay(item.cancel_by)})`) : "";
+    const history = (d.history || []).map((h) => {
+      const who = h.person_entity_id ? this._person(h.person_entity_id).name : h.kind === "auto" || h.kind === "expired" ? "" : h.user_name;
+      const what = h.kind === "auto" ? `Renewed by itself on ${this._rnDay(h.due_date)}` : h.kind === "renewed" ? `Renewed until ${this._rnDay(h.next_date)}` : RENEWAL_EVENTS[h.kind] || h.kind;
+      return html`<tr><td>${h.kind === "auto" ? "" : this._rnDay(localISODate(new Date(h.created_at)))}</td><td>${what}${who ? ` · ${who}` : ""}</td><td class="r">${this._rnMoney(h.amount, board)}</td></tr>`;
+    });
+    return html`<div class="ssheet-head"><span class="sicon"><ha-icon icon="${icon}"></ha-icon></span>
+        <div class="grow" style="min-width:0"><h2>${item.title}</h2><div class="lastdone">${[label, item.provider].filter(Boolean).join(" · ")}</div></div>
+        ${this._closeButton()}</div>
+      <div class="hblock"><div class="rn-facts">
+        ${item.active ? row({ renews: "Renews", due: "Due", expires: "Expires" }[item.verb], `${this._rnDay(item.due_date)} (${this._rnWhen(item).replace(/^(Renews|Due|Expires) /, "").toLowerCase()})`, item.status === "overdue" ? "bad" : "") : row("Ended", item.ended_on ? this._rnDay(item.ended_on) : "Yes")}
+        ${row("How often", item.repeat_label ? `${item.repeat_label[0].toUpperCase()}${item.repeat_label.slice(1)}` : "Doesn't repeat")}
+        ${row("Paid", item.repeat_label ? (item.autopay ? "On autopay" : "By hand") : "")}
+        ${row("Price", item.amount !== null ? `${this._rnMoney(item.amount, board)}${item.yearly !== null && item.repeat_label !== "every year" ? ` (${this._rnMoney(item.yearly, board)} a year)` : ""}` : "")}
+        ${item.active ? row("To cancel", notice, item.status === "decide" ? "warn" : "") : ""}
+        ${row("Handled by", person)}
+        ${item.object ? html`<span class="k">For</span><span class="v"><button class="mlink" data-action="rn-object" data-plan="${item.object.plan_id}" data-id="${item.object.id}">${item.object.name} ${item.object.code}</button></span>` : ""}
+        ${safeUrl(item.link_url) ? html`<span class="k">Website</span><span class="v"><a href="${item.link_url}">${item.link_url.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, "")}</a></span>` : ""}
+        ${item.active ? row("Reminders", this._rnReminderText(board, item)) : ""}
+      </div>
+      ${item.notes ? html`<p class="rn-notes">${item.notes}</p>` : ""}
+      <div class="hactions" style="margin-top:12px">${this._rnButtonsHtml(item)}
+        ${item.active && item.repeat_label && !item.autopay ? html`<button class="btn flat" data-action="rn-renew-with" data-id="${item.id}"><ha-icon icon="mdi:calendar-edit"></ha-icon>Renewed, with a new date or price…</button>` : ""}
+        ${item.active && !item.can_cancel ? html`<button class="btn flat" data-action="rn-cancel" data-id="${item.id}" data-due="${item.due_date}"><ha-icon icon="mdi:cancel"></ha-icon>${item.verb === "expires" ? "Stop tracking" : "I cancelled it"}</button>` : ""}</div></div>
+      <div class="hblock"><h3><ha-icon icon="mdi:file-document-outline"></ha-icon>Files and links</h3>
+        ${item.documents.length
+          ? item.documents.map(
+              (doc) => html`<div class="mdoc"><ha-icon icon="${doc.kind === "link" ? "mdi:link-variant" : "mdi:file-outline"}"></ha-icon><button class="mlink grow" data-action="rn-doc-open" data-id="${doc.id}">${doc.title}</button>
+                ${doc.size ? html`<span class="lastdone">${Math.max(1, Math.round(doc.size / 1024))} KB</span>` : ""}
+                <button class="icon-btn sm" data-action="rn-doc-delete" data-id="${doc.id}" aria-label="Delete ${doc.title}"><ha-icon icon="mdi:delete-outline"></ha-icon></button></div>`,
+            )
+          : html`<p class="hint">Keep the policy, contract or a photo of the card here.</p>`}
+        <div class="hinline" style="margin-top:8px"><input data-rnlink="${item.id}" type="url" inputmode="url" maxlength="2048" placeholder="https://… (a link to it)" aria-label="Link to add">
+          <button class="btn small flat" data-action="rn-link-add" data-id="${item.id}"><ha-icon icon="mdi:link-variant-plus"></ha-icon>Add link</button>
+          <label class="btn small flat mupload"><ha-icon icon="mdi:upload"></ha-icon>Upload file<input type="file" hidden data-rnupload="${item.id}" accept="application/pdf,image/*,.txt"></label></div></div>
+      ${history.length ? html`<div class="hblock"><h3><ha-icon icon="mdi:history"></ha-icon>History</h3><table class="hhist"><tbody>${history}</tbody></table></div>` : ""}
+      <div class="dialog-actions"><button class="btn flat danger-text" data-action="rn-delete" data-id="${item.id}"><ha-icon icon="mdi:delete-outline"></ha-icon>Delete</button><span class="grow"></span>
+        <button class="btn" data-action="rn-edit" data-id="${item.id}"><ha-icon icon="mdi:pencil-outline"></ha-icon>Edit</button></div>`;
+  }
+
+  /** Where reminders go: the renewal's own choice, or the list's. */
+  _rnTargetName(target) {
+    if (target === "off") return "nobody";
+    if (target === "assigned") return "";
+    return (this._board.notify_targets || []).find((t) => t.id === target)?.name || target;
+  }
+
+  _rnReminderText(board, item) {
+    const target = item.remind_target || board?.remind_target || "assigned";
+    if (target === "off") return "Off";
+    const days = item.remind_days;
+    const when = !days ? "On the day" : item.autopay ? daysBefore(days) : `${daysBefore(days)} and on the day`;
+    const name = target === "assigned" ? (item.assigned_to ? this._person(item.assigned_to).name : "everyone's phones") : this._rnTargetName(target);
+    return `${when}, to ${name}`;
+  }
+
+  /* ---------------- Renewals: add, edit & renew ---------------- */
+
+  _rnNew(planId, category = "subscription") {
+    const defaults = RENEWAL_KINDS.find(([key]) => key === category)[3];
+    return { id: null, plan_id: planId, title: "", category, provider: "", due_date: "", amount: null, cancel_notice_days: null, remind_target: "", assigned_to: "", link_url: "", notes: "", maint_object_id: "", ...defaults };
+  }
+
+  _rnEditHtml(d) {
+    const it = d.item;
+    const board = this._rnData(d.planId);
+    const people = this._board.people || [];
+    const num = (v) => (v === null || v === undefined ? "" : v);
+    const objects = board?.objects || [];
+    const listGoes = { off: "off", assigned: "everyone's phones" }[board?.remind_target] || this._rnTargetName(board?.remind_target);
+    const target = it.remind_target || "";
+    return html`<h2><span class="grow">${it.id ? "Edit renewal" : "Add a renewal"}</span>${this._closeButton()}</h2>
+      <div class="form rn-form">
+        <label>Name<input name="title" value="${it.title}" maxlength="120" placeholder="Netflix, car insurance, passport…" ${it.id ? "" : html`autofocus`}></label>
+        <label>Kind<select name="category">${this._mOptions(RENEWAL_KINDS.map(([k, l]) => [k, l]), it.category)}</select></label>
+        <label>Next date<input name="due_date" type="date" value="${it.due_date || ""}"><span class="lastdone">When it renews, is due, or runs out</span></label>
+        <label>How often<span class="rn-every"><input name="repeat_every" type="number" min="1" max="120" step="1" inputmode="numeric" value="${num(it.repeat_every) || 1}" aria-label="Every how many" ${it.repeat_unit ? "" : html`disabled`}>
+          <select name="repeat_unit" aria-label="Weeks, months or years">${this._mOptions([["months", "months"], ["years", "years"], ["weeks", "weeks"]], it.repeat_unit, "Doesn't repeat")}</select></span></label>
+        <label>Price<input name="amount" type="number" min="0" step="0.01" inputmode="decimal" value="${num(it.amount)}" placeholder="Each time it renews"></label>
+        <label>Company<input name="provider" value="${it.provider || ""}" maxlength="120"></label>
+        <label class="inline full"><input type="checkbox" name="autopay" ${it.autopay ? html`checked` : ""} ${it.repeat_unit ? "" : html`disabled`}> Autopay: it renews by itself, nobody has to pay it</label>
+        <label>Notice to cancel (days)<input name="cancel_notice_days" type="number" min="0" max="365" step="1" inputmode="numeric" value="${num(it.cancel_notice_days)}" placeholder="None needed"><span class="lastdone">Days before the date you have to cancel by</span></label>
+        <label>Remind me (days before)<input name="remind_days" type="number" min="0" max="365" step="1" inputmode="numeric" value="${num(it.remind_days)}"><span class="lastdone">Also this long before the last day to cancel</span></label>
+        <label>Handled by<select name="assigned_to">${this._mOptions(people.map((p) => [p.entity_id, p.name]), it.assigned_to, "Anyone")}</select></label>
+        <label>Reminders go to<select name="remind_target">${this._notifyOptionsHtml(target === "off" ? "" : target, people, `Same as the list (${listGoes})`, "Whoever handles it")}<option value="off" ${target === "off" ? html`selected` : ""}>Nobody</option></select></label>
+        ${objects.length ? html`<label class="full">Belongs to<select name="maint_object_id">${this._mOptions(objects.map((o) => [o.id, `${o.name} ${o.code}`]), it.maint_object_id ?? it.object?.id, "Nothing in maintenance")}</select></label>` : ""}
+        <label class="full">Website<input name="link_url" type="url" inputmode="url" maxlength="2048" value="${it.link_url || ""}" placeholder="https:// where you renew or cancel it"></label>
+        <label class="full">Notes<textarea name="notes" maxlength="5000" placeholder="Policy number, who to call…">${it.notes || ""}</textarea></label>
+      </div>
+      <div class="dialog-actions"><span class="grow"></span>
+        <button class="btn flat" data-action="${it.id ? "rn-open" : "dialog-close"}" data-id="${it.id || ""}">Cancel</button>
+        <button class="btn" data-action="rn-save">${it.id ? "Save" : "Add"}</button></div>`;
+  }
+
+  async _rnSave() {
+    const d = this._dialog;
+    if (d?.kind !== "renewal-edit") return;
+    const v = this._hFormValues();
+    if (!v.title.trim()) return this._showToast("Give it a name, like Car insurance");
+    if (!v.due_date) return this._showToast("Pick the next date it renews or runs out");
+    const number = (x) => (x === "" || x === undefined ? null : Number(x));
+    const renewal = {
+      title: v.title.trim(),
+      category: v.category,
+      provider: v.provider.trim() || null,
+      due_date: v.due_date,
+      repeat_every: v.repeat_unit ? number(v.repeat_every) || 1 : null,
+      repeat_unit: v.repeat_unit || null,
+      autopay: !!(v.autopay && v.repeat_unit),
+      amount: number(v.amount),
+      cancel_notice_days: number(v.cancel_notice_days),
+      remind_days: number(v.remind_days),
+      remind_target: v.remind_target || null,
+      assigned_to: v.assigned_to || null,
+      link_url: v.link_url.trim() || null,
+      notes: v.notes.trim() || null,
+    };
+    // Only when it was changed here: it can be linked to something on a list this user can't see.
+    const linked = (d.item.id && this._rnItem(d.planId, d.item.id)?.object?.id) || null;
+    if (v.maint_object_id !== undefined && (v.maint_object_id || null) !== linked) renewal.maint_object_id = v.maint_object_id || null;
+    if (d.item.id) renewal.id = d.item.id;
+    else renewal.plan_id = d.planId;
+    const saved = await this._call({ type: "taskdragon/renewal_save", renewal });
+    if (this._dialog === d) this._closeDialog();
+    await this._loadRenewals(d.planId);
+    if (d.item.id) return this._rnOpen(d.planId, saved.id);
+    this._showToast(`Added ${saved.title}`);
+  }
+
+  /** A different kind usually renews differently: move the fields nobody changed to its usual values. */
+  _rnFormChange(el) {
+    const d = this._dialog;
+    if (el.dataset?.rnupload) {
+      this._rnUpload(el);
+      return true;
+    }
+    if (d?.kind !== "renewal-edit") return false;
+    if (!["category", "repeat_unit"].includes(el.name)) return false;
+    const v = this._hFormValues();
+    const number = (x) => (x === "" ? null : Number(x));
+    // Fields that are switched off aren't lost: their values stay in the form.
+    const next = { ...d.item, ...v, repeat_every: number(v.repeat_every), amount: number(v.amount), cancel_notice_days: number(v.cancel_notice_days), remind_days: number(v.remind_days) };
+    if (el.name === "category" && !d.item.id) {
+      const before = RENEWAL_KINDS.find(([key]) => key === d.item.category)[3];
+      const after = RENEWAL_KINDS.find(([key]) => key === v.category)[3];
+      for (const key of Object.keys(after)) if (next[key] === before[key]) next[key] = after[key];
+    }
+    if (!next.repeat_unit) next.autopay = false;
+    d.item = next;
+    this._renderDialog();
+    this.shadowRoot.querySelector(`.rn-form [name="${el.name}"]`)?.focus();
+    return true;
+  }
+
+  _rnRenewHtml(d) {
+    const { item, resume } = d;
+    const board = this._rnData(d.planId);
+    return html`<h2><span class="grow">${resume ? `Track ${item.title} again` : `Renewed: ${item.title}`}</span>${this._closeButton()}</h2>
+      <div class="form rn-form">
+        <label>${item.verb === "expires" ? "Good until" : "Next date"}<input name="next_date" type="date" min="${resume ? "" : addDays(item.due_date, 1)}" autofocus>
+          <span class="lastdone">${resume ? "When it renews or runs out next" : item.repeat_label ? `Empty: ${item.repeat_label} from ${this._rnDay(item.due_date)}` : `It was ${this._rnDay(item.due_date)}`}</span></label>
+        ${resume ? "" : html`<label>Price<input name="amount" type="number" min="0" step="0.01" inputmode="decimal" value="${item.amount ?? ""}"><span class="lastdone">From now on, in ${board?.currency || "$"}</span></label>`}
+      </div>
+      <div class="dialog-actions"><span class="grow"></span><button class="btn flat" data-action="dialog-close">Cancel</button>
+        <button class="btn" data-action="rn-renew-save">${resume ? "Track again" : "Save"}</button></div>`;
+  }
+
+  async _rnRenewSave() {
+    const d = this._dialog;
+    if (d?.kind !== "renewal-renew") return;
+    const v = this._hFormValues();
+    if (!v.next_date && (d.resume || !d.item.repeat_label)) return this._showToast("Pick the date it's good until now");
+    const next = v.next_date ? { next_date: v.next_date } : {};
+    const message = d.resume
+      ? { type: "taskdragon/renewal_resume", renewal_id: d.item.id, ...next }
+      : { type: "taskdragon/renewal_renew", renewal_id: d.item.id, due_date: d.item.due_date, amount: v.amount === "" ? null : Number(v.amount), ...next };
+    const res = await this._call(message);
+    if (this._dialog === d) this._closeDialog();
+    return this._rnChanged(d.planId, res, `${res.renewal.title}: next is ${this._rnDay(res.renewal.due_date)}`);
+  }
+
+  /** After a one-tap change: show it, and offer to take it back. */
+  async _rnChanged(planId, res, message) {
+    const undo = this._undoWith(res.undo);
+    this._showToast(message, undo && (async () => {
+      await undo();
+      await this._loadRenewals(planId);
+    }));
+    return this._loadRenewals(planId);
+  }
+
+  async _rnUpload(input) {
+    const file = input.files?.[0];
+    const id = input.dataset.rnupload;
+    const planId = this._dialog?.planId;
+    input.value = "";
+    if (!file) return;
+    this._showToast(`Uploading ${file.name || "file"}…`);
+    try {
+      const doc = await this._uploadDocument({ renewal_id: id }, file);
+      await this._loadRenewals(planId);
+      this._showToast(`Saved ${doc.title || doc.filename}`);
+    } catch (err) {
+      this._fail(err);
+    }
+  }
+
+  async _renewalAction(action, el) {
+    const id = el.dataset.id;
+    const planId = this._rnPlanId() || this._dialog?.planId;
+    const item = id ? this._rnItem(planId, id) : null;
+    const due = el.dataset.due ? { due_date: el.dataset.due } : {};
+    switch (action) {
+      case "rn-retry":
+        this._renewalError = null;
+        return this._loadRenewals(id);
+      case "rn-filter":
+        this._ui.renewalFilter = id;
+        return this._renderBody();
+      case "rn-open":
+        return this._rnOpen(planId, id);
+      case "rn-add":
+        return this._openDialog({ kind: "renewal-edit", planId: el.dataset.plan || planId, item: this._rnNew(el.dataset.plan || planId) });
+      case "rn-edit":
+        return item && this._openDialog({ kind: "renewal-edit", planId, item: { ...item } });
+      case "rn-save":
+        return this._rnSave();
+      case "rn-renew": {
+        const res = await this._call({ type: "taskdragon/renewal_renew", renewal_id: id, ...due });
+        return this._rnChanged(planId, res, `${res.renewal.title}: next is ${this._rnDay(res.renewal.due_date)}`);
+      }
+      case "rn-renew-with":
+        return item && this._openDialog({ kind: "renewal-renew", planId, item });
+      case "rn-renew-save":
+        return this._rnRenewSave();
+      case "rn-keep": {
+        const res = await this._call({ type: "taskdragon/renewal_keep", renewal_id: id, ...due });
+        return this._rnChanged(planId, res, `Keeping ${res.renewal.title}`);
+      }
+      case "rn-cancel": {
+        const res = await this._call({ type: "taskdragon/renewal_cancel", renewal_id: id, ...due });
+        if (this._dialog?.kind === "renewal-detail") this._closeDialog();
+        return this._rnChanged(planId, res, `${res.renewal.title} moved to Ended`);
+      }
+      case "rn-resume": {
+        if (!item) return;
+        // One that doesn't repeat and has run out can only go on with a new date.
+        if (!item.repeat_label && item.days_left < 0) return this._openDialog({ kind: "renewal-renew", planId, item, resume: true });
+        const res = await this._call({ type: "taskdragon/renewal_resume", renewal_id: id });
+        return this._rnChanged(planId, res, `Tracking ${res.renewal.title} again: ${this._rnDay(res.renewal.due_date)}`);
+      }
+      case "rn-delete": {
+        const res = await this._call({ type: "taskdragon/renewal_delete", renewal_id: id });
+        this._closeDialog();
+        return this._rnChanged(planId, res, "Renewal deleted");
+      }
+      case "rn-link-add": {
+        const input = this.shadowRoot.querySelector(`[data-rnlink="${CSS.escape(id)}"]`);
+        const url = input?.value.trim();
+        if (!url || !/^https?:\/\//i.test(url)) return this._showToast("Links must start with http:// or https://");
+        await this._sendTyped([input], () => this._call({ type: "taskdragon/renewal_add_link", renewal_id: id, url }));
+        return this._loadRenewals(planId);
+      }
+      case "rn-doc-open": {
+        const doc = this._dialog?.item?.documents?.find((x) => x.id === id);
+        return doc && this._openDocument(doc);
+      }
+      case "rn-doc-delete": {
+        const res = await this._call({ type: "taskdragon/renewal_delete_document", doc_id: id });
+        return this._rnChanged(planId, res, "Removed");
+      }
+      case "rn-goto":
+        this._ui.tab = el.dataset.plan;
+        this._render();
+        await this._loadRenewals(el.dataset.plan);
+        return this._rnOpen(el.dataset.plan, id);
+      case "rn-object":
+        if (!this._idx.plans.get(el.dataset.plan)) return;
+        this._closeDialog();
+        this._ui.tab = el.dataset.plan;
+        Object.assign(this._ui.maint, { taskId: null, objectId: id, search: false, area: null });
+        this._render();
+        await this._loadMaint(el.dataset.plan);
+        return this._mLoadHistory();
+      default:
+        return;
+    }
+  }
+
+  /** ``/taskdragon?renewal_plan=…&renewal=…``, from a reminder on a phone. */
+  async _rnDeepLink() {
+    if (this._rnLinked) return;
+    const params = new URLSearchParams(window.location.search);
+    const planId = params.get("renewal_plan");
+    const id = params.get("renewal");
+    if (!planId && !id) {
+      this._rnLinked = true;
+      return;
+    }
+    if (!this._board) return;
+    this._rnLinked = true;
+    for (const key of ["renewal_plan", "renewal"]) params.delete(key);
+    const query = params.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
+    for (const plan of this._activePlans().filter((p) => p.archetype === "renewals" && (!planId || p.id === planId))) {
+      const board = await this._loadRenewals(plan.id);
+      if (!board || (id && !this._rnItem(plan.id, id))) continue;
+      this._ui.tab = plan.id;
+      this._ui.renewalFilter = "all";
+      this._render();
+      if (id) this._rnOpen(plan.id, id);
+      return;
+    }
+    this._showToast("That renewal isn't available — it was deleted or isn't shared with you");
+  }
+
   /* ---------------- Dialogs ---------------- */
 
   _openDialog(dialog) {
@@ -6733,11 +7298,14 @@ class TaskDragonCard extends HTMLElement {
       "hoard-section": () => this._hSectionHtml(d),
       "hoard-scan": () => this._hScanHtml(d),
       "hoard-settings": () => this._hSettingsHtml(d),
+      "renewal-detail": () => this._rnDetailHtml(d),
+      "renewal-edit": () => this._rnEditHtml(d),
+      "renewal-renew": () => this._rnRenewHtml(d),
       cook: () => this._cookHtml(d),
       settings: () => this._settingsHtml(d),
     };
     // The same item sheet drawn again (a price came in): keep what is being typed. Other dialogs keep their own draft.
-    const drafts = d.kind === "hoard-detail" && this._drawnDialog === d ? this._captureDrafts(host) : [];
+    const drafts = ["hoard-detail", "renewal-detail"].includes(d.kind) && this._drawnDialog === d ? this._captureDrafts(host) : [];
     this._drawnDialog = d;
     const inner = renderers[d.kind] ? renderers[d.kind]() : html``;
     const frame = { "scan-part": ["sheet-wrap", "sheet"], "hoard-scan": ["sheet-wrap", "sheet"], cook: ["cook-wrap", "cook"], settings: ["", "settings"] }[d.kind] || ["", ""];
@@ -6760,7 +7328,7 @@ class TaskDragonCard extends HTMLElement {
 
   _taskDialogHtml(d) {
     const t = d.task;
-    const plans = this._activePlans().filter((p) => p.archetype !== "pantry_spices" && p.archetype !== "wishlist_hoard");
+    const plans = this._activePlans().filter((p) => !NO_TASKS.has(p.archetype));
     const plan = this._idx.plans.get(t.plan_id) || plans[0];
     const people = this._board.people || [];
     const assigned = new Set(t.assigned_to || []);
@@ -7058,7 +7626,7 @@ class TaskDragonCard extends HTMLElement {
               )}</div>
             </div>`
           : html`<label>Behavior<input value="${ARCHETYPES[p.archetype]?.label || p.archetype}" disabled></label>`}
-        ${admin && !privateNow && !isNew
+        ${admin && !privateNow && !isNew && p.archetype !== "renewals"
           ? html`<label>Routing role<select name="role">${[["", "—"], ["quick", "Household quick list"], ["chores", "Default chores plan"], ["groceries", "Default grocery list"], ["hardware", "Hardware list"]].map(
               ([v, l]) => html`<option value="${v}" ${(settings.role || "") === v ? html`selected` : ""}>${l}</option>`,
             )}</select></label>`
@@ -7077,6 +7645,12 @@ class TaskDragonCard extends HTMLElement {
              <label>Batch tasks go to<select name="chore_plan_id"><option value="">Default chores plan</option>${chorePlans.map((x) => html`<option value="${x.id}" ${settings.chore_plan_id === x.id ? html`selected` : ""}>${x.name}</option>`)}</select></label>
              <label>Use-by reminders<select name="use_by_target">${this._notifyOptionsHtml(settings.use_by_target || "", this._board.people || [], "Off", privateNow ? "Everyone who can see it" : "Everyone's phones")}</select></label>
              <label>Remind at<input type="time" name="use_by_time" value="${settings.use_by_time || "09:00"}"></label>`
+          : ""}
+        ${p.archetype === "renewals" && !isNew
+          ? html`<label>Reminders<select name="renew_target">${this._notifyOptionsHtml(settings.renew_target === "off" ? "" : settings.renew_target || "assigned", this._board.people || [], "Off", privateNow ? "Everyone who can see it" : "Everyone's phones")}</select>
+               <span class="lastdone">${this._hasPhones() ? "One that has somebody handling it only reminds them." : "No phones found. Install the Home Assistant companion app on a phone and sign in to get reminders."}</span></label>
+             <label>Remind at<input type="time" name="renew_time" value="${settings.renew_time || "09:00"}"></label>
+             <label>Currency<input name="currency" value="${settings.currency || "$"}" maxlength="8"></label>`
           : ""}
       </div>
       <div class="dialog-actions">
@@ -7214,7 +7788,7 @@ class TaskDragonCard extends HTMLElement {
 
   _promoteHtml(d) {
     const task = d.task;
-    const targets = this._activePlans().filter((p) => p.id !== task.plan_id && p.archetype !== "pantry_spices" && p.archetype !== "wishlist_hoard" && !this._idx.quickIds.has(p.id));
+    const targets = this._activePlans().filter((p) => p.id !== task.plan_id && !NO_TASKS.has(p.archetype) && !this._idx.quickIds.has(p.id));
     const order = (p) => (p.archetype === "quick_list" ? 1 : 0) + (p.is_private ? 2 : 0);
     targets.sort((a, b) => order(a) - order(b));
     return html`<h2><span class="grow">Move “${task.summary}” to…</span>${this._closeButton()}</h2>
@@ -8370,12 +8944,14 @@ class TaskDragonCard extends HTMLElement {
 
   async _mUpload(objectId, file, { category = "other", taskId = null, title = null } = {}) {
     if (!file) return null;
+    return this._uploadDocument({ object_id: objectId, category, task_id: taskId, title }, file);
+  }
+
+  /** Upload a file for a maintenance object or a renewal; ``fields`` says which. */
+  async _uploadDocument(fields, file) {
     if (file.size > 15 * 1024 * 1024) throw new Error("Files can be at most 15 MB");
     const body = new FormData();
-    body.append("object_id", objectId);
-    body.append("category", category);
-    if (taskId) body.append("task_id", taskId);
-    if (title) body.append("title", title);
+    for (const [name, value] of Object.entries(fields)) if (value) body.append(name, value);
     body.append("file", file, file.name || "upload");
     const response = await this._hass.fetchWithAuth("/api/taskdragon/documents", { method: "POST", body });
     let result = null;
@@ -8435,7 +9011,10 @@ class TaskDragonCard extends HTMLElement {
   _mOpenDocument(docId, page) {
     const mb = this._mBoard();
     const doc = mb?.documents.find((d) => d.id === docId);
-    if (!doc) return;
+    return doc && this._openDocument(doc, page);
+  }
+
+  _openDocument(doc, page) {
     if (doc.kind === "link") {
       const url = safeUrl(doc.url);
       if (url) window.open(url, "_blank", "noopener,noreferrer");
@@ -8635,6 +9214,10 @@ class TaskDragonCard extends HTMLElement {
         if (this._idx.plans.get(id)?.archetype === "wishlist_hoard") {
           this._hoardError = null;
           if (this._hData(id)) this._queueHoardLoad(id);
+        }
+        if (this._idx.plans.get(id)?.archetype === "renewals") {
+          this._renewalError = null;
+          if (this._rnData(id)) this._queueRenewalLoad(id);
         }
         if (this._idx.plans.get(id)?.archetype === "home_maintenance") {
           Object.assign(ui.maint, { taskId: null, objectId: null, search: false, addMenu: false, headMenu: false, area: null });
@@ -8980,6 +9563,7 @@ class TaskDragonCard extends HTMLElement {
         if (action.startsWith("c-")) return this._cookAction(action, el, event);
         if (action.startsWith("b-")) return this._settingsAction(action, el, event);
         if (action.startsWith("h-")) return this._hoardAction(action, el, event);
+        if (action.startsWith("rn-")) return this._renewalAction(action, el, event);
         return;
     }
   }
@@ -9049,6 +9633,7 @@ class TaskDragonCard extends HTMLElement {
       [data.seasoningInput !== undefined, () => this._seasoningAdd(el)],
       [data.scanManual !== undefined, () => this._scanManual()],
       [data.hoardInput || data.hurl || data.hrecord || data.hsel, () => this._hoardKey(el)],
+      [data.rnlink, () => this._renewalAction("rn-link-add", { dataset: { id: data.rnlink } })],
       [data.scanQty !== undefined, () => this._once("s-restock-custom", el, () => this._scanAction("s-restock-custom", el))],
       [data.quickInput, () => this._quickAdd(data.quickInput)],
       [data.sectionInput !== undefined && data.plan, () => this._sectionTaskAdd(el)],
@@ -9089,6 +9674,7 @@ class TaskDragonCard extends HTMLElement {
     if (this._recipeChange(el)) return;
     if (this._extrasChange(el)) return;
     if (this._hoardChange(el)) return;
+    if (this._rnFormChange(el)) return;
     if (el.dataset?.bulk && el.value) {
       const value = el.value;
       el.value = "";
@@ -9640,9 +10226,10 @@ class TaskDragonCard extends HTMLElement {
       plan.shared_with = [...form.querySelectorAll('[name="share"]:checked')].map((n) => n.value);
     }
     const settings = {};
-    for (const key of ["role", "default_category", "mealie_list_id", "shopping_plan_id", "chore_plan_id", "zone_entity_id", "use_by_target", "use_by_time"]) {
+    for (const key of ["role", "default_category", "mealie_list_id", "shopping_plan_id", "chore_plan_id", "zone_entity_id", "use_by_target", "use_by_time", "renew_target", "renew_time", "currency"]) {
       if (form.querySelector(`[name="${key}"]`)) settings[key] = val(key) || null;
     }
+    if (settings.renew_target === null) settings.renew_target = "off"; // without a choice they go to everyone
     if (Object.keys(settings).length) plan.settings = settings;
     if (d.plan.id) plan.id = d.plan.id;
     else plan.archetype = form.querySelector('[name="archetype"]:checked')?.value || "quick_list";

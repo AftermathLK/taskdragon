@@ -171,7 +171,7 @@ TRANSFER_CHANGES = vol.Schema(TASK_FIELDS, extra=vol.REMOVE_EXTRA)
 PLAN_SETTINGS = vol.Schema(
     {
         vol.Optional(key): OPT_NAME
-        for key in ("role", "default_category", "mealie_list_id", "shopping_plan_id", "chore_plan_id", "zone_entity_id", "use_by_target", "use_by_time")
+        for key in ("role", "default_category", "mealie_list_id", "shopping_plan_id", "chore_plan_id", "zone_entity_id", "use_by_target", "use_by_time", "renew_target", "renew_time", "currency")
     },
     extra=vol.REMOVE_EXTRA,
 )
@@ -251,8 +251,9 @@ def async_register(hass: HomeAssistant) -> None:
     from .barcode_ws import COMMANDS as BARCODE_COMMANDS
     from .hoard_ws import COMMANDS as HOARD_COMMANDS
     from .maintenance_ws import COMMANDS as MAINTENANCE_COMMANDS
+    from .renewal_ws import COMMANDS as RENEWAL_COMMANDS
 
-    for command in (*MAINTENANCE_COMMANDS, *BARCODE_COMMANDS, *BACKUP_COMMANDS, *HOARD_COMMANDS):
+    for command in (*MAINTENANCE_COMMANDS, *BARCODE_COMMANDS, *BACKUP_COMMANDS, *HOARD_COMMANDS, *RENEWAL_COMMANDS):
         websocket_api.async_register_command(hass, command)
 
 

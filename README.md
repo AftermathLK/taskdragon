@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <b>Chores, groceries, Mealie recipes, home maintenance, wishlists and gift plans with price tracking, trips and projects in one card.</b><br>
+  <b>Chores, groceries, Mealie recipes, home maintenance, renewals, wishlists and gift plans with price tracking, trips and projects in one card.</b><br>
   Local-first: no cloud, no add-on, no Docker. Everything lives in your Home Assistant.
 </p>
 
@@ -129,6 +129,12 @@ A **Wishlist & Gifts** category for everything that isn't groceries: a personal 
 - Tasks fall due on **rolling or planned intervals**, seasonal windows, or **sensor triggers**: thresholds, counters (gallons, miles, kWh), runtime hours, cycle counts and leak sensors. Feedback (*too early / just right / too late*) teaches TaskDragon a better interval.
 - Complete by tapping, scanning an **NFC tag** at the appliance, or a printed **QR code**. Print a **PDF service record** for any date range.
 - A **water softener** with a water meter gets a live salt estimate: level, gallons and days until refill, learned from what you see in the tank.
+
+### Renewals
+
+- Subscriptions, memberships, insurance, registrations, warranties and passports in one list, sorted by date, with **what they cost a month and a year**.
+- A reminder before each date, and **before the last day to cancel** when something needs notice. *Renewed*, *Keep it* and *I cancelled it* work from the notification.
+- **Autopay** items move to their next date by themselves; the rest take one tap. Keep the policy or contract with it, and link it to the car or appliance it's for.
 
 ### Projects and trip packing
 
@@ -252,7 +258,7 @@ plan: Groceries        # plan name or id
 
 | | |
 | --- | --- |
-| [User guide](docs/GUIDE.md) | Everyday use, recurrence, home maintenance, Mealie and the cooking view, the wishlist and price tracker, barcode scanning, backups. |
+| [User guide](docs/GUIDE.md) | Everyday use, recurrence, home maintenance, renewals, Mealie and the cooking view, the wishlist and price tracker, barcode scanning, backups. |
 | [Reference](docs/REFERENCE.md) | Services, events for automations, the privacy and security model, code layout and development. |
 | [Changelog](CHANGELOG.md) | What changed in each version. |
 

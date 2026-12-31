@@ -5,6 +5,7 @@ Everything TaskDragon does, screen by screen. New here? Start with the [README](
 - [Everyday use: the card](#everyday-use-the-card)
 - [Recurrence](#recurrence)
 - [Home maintenance & assets](#home-maintenance--assets)
+- [Renewals](#renewals)
 - [Groceries, Mealie & the cooking view](#groceries-mealie--the-cooking-view)
 - [Wishlist, gifts & price tracker](#wishlist-gifts--price-tracker)
 - [Barcode scanning](#barcode-scanning)
@@ -126,6 +127,34 @@ Each observation teaches it how many gallons a level of salt lasts. It learns pe
 Each maintenance plan is also a `todo.*` entity: open tasks show as "Object: Task", and checking one off logs a completion.
 
 Upgrading from 1.1 moves the old maintenance list into a "General" object. Rolling recurrence stays rolling, calendar rules become planned intervals, sensor thresholds become counter or problem triggers, checklists move into the notes and completion logs become history.
+
+## Renewals
+
+The **Renewals** list keeps track of what renews, runs out, or has to be cancelled in time: subscriptions, memberships, insurance, registrations, warranties, passports. It's there after installing or updating. Hide it or delete it if you don't need it; **New category / plan → Renewals** makes another one, also a private one.
+
+**+ Renewal** asks for a name, a kind and the next date. The kind fills in what's usual (a subscription renews monthly on autopay, a passport doesn't repeat and warns 90 days ahead); change whatever is different for yours.
+
+- **How often**: every so many weeks, months or years, or *Doesn't repeat* for something that simply expires. A date at the end of the month stays there: January 31 is followed by the last day of February, then March 31.
+- **Autopay** means nobody has to pay it. It moves to its next date by itself, the day after it renewed.
+- **Notice to cancel** is how many days before the date you have to cancel by. The list then shows the last day to cancel.
+- **Belongs to** links it to something in home maintenance, like the insurance to the car. It then also shows on that object's page.
+- **Files and links** hold the policy, contract or a photo of the card (up to 15 MB each).
+
+The list starts with what needs attention: overdue, due soon and paid by hand, or close to its last day to cancel. The number next to the list's name counts those. Below are the next 30 days and everything later. **Expiring soon**, **Autopay** and **By hand** narrow it down. At the bottom are the ones that ended, and the warranties you entered in home maintenance.
+
+- **Renewed** moves it to its next date. If you're late, it skips dates that have already gone by. *Renewed, with a new date or price…* in its details is for when either changed. Something that doesn't repeat always asks for its new date.
+- **Keep it** settles this round: no more reminders about cancelling until the next one.
+- **I cancelled it** moves it to *Ended*. **Track again** brings it back.
+- Each of these has **Undo**, and the history shows who did what, and the price at the time.
+
+The totals count everything that repeats and has a price, spread over the year: €120 a year is €10 a month.
+
+**Reminders** go out *Remind me* days ahead and, for what you pay by hand, again on the day. With a notice period you get the same two for the last day to cancel. An autopay item isn't announced on the day itself, unless you set its reminder to 0 days. A warranty that runs out moves to *Ended* without any fuss after its reminders.
+
+- They go to whoever handles it, or to the whole household's phones when that's *Anyone*. Pick another phone, or nobody, for one renewal in its form, or for all of them under **⋮ → Category settings**, where you also set the time (09:00) and the currency.
+- A private list only reminds the people it's shared with.
+- If Home Assistant was off, a reminder still goes out up to 12 hours late, and otherwise at its time the next day.
+- Something you just added or renewed isn't announced for a moment that had already passed.
 
 ## Groceries, Mealie & the cooking view
 

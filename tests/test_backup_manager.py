@@ -17,6 +17,7 @@ from taskdragon.const import PREF_KEYS
 from taskdragon.database import MDOCS, TaskDragonDB
 from taskdragon.maintenance_manager import MaintenanceManager
 from taskdragon.planner import Actor, Planner
+from taskdragon.renewal_manager import RenewalManager
 
 ALEX = Actor(user_id="u-alex", user_name="Alex", person="person.alex", is_admin=True)
 SAM = Actor(user_id="u-sam", user_name="Sam", person="person.sam")
@@ -121,7 +122,7 @@ async def test_snapshot_holds_everything_with_checksums_and_bridge(planner, tmp_
         assert archive.read("documents/" + data["sha"]) == PDF
     assert manifest["schema_version"] == "1.0.0-portable" and manifest["source_platform"] == "home_assistant_custom_component"
     assert manifest["documents"][0]["filenames"] == ["manual.pdf"] and manifest["missing_documents"] == ["f" * 64]
-    assert dump["format"] == "taskdragon-database-dump" and dump["db_schema_version"] == 10
+    assert dump["format"] == "taskdragon-database-dump" and dump["db_schema_version"] == 11
     expected = {"plans", "tasks", "task_dependencies", "completion_logs", "pantry_items", "snooze_rules", "trips", "sections", "barcode_mappings", "maint_objects", "maint_tasks", "maint_parts", "maint_documents", "maint_events", "salt_observations", "meta", "user_prefs"}
     assert expected <= set(dump["tables"]) and manifest["counts"]["barcode_mappings"] == 1
     assert "settings" in dump["tables"]["plans"]["json_columns"]
@@ -321,3 +322,39 @@ async def test_retention_names_and_daily_schedule(planner, tmp_path) -> None:
     assert await backups.daily_tick() is None
     assert (await backups.settings()) == {"enabled": False, "retention": 14, "time": "03:15"}
     assert await planner.db.row(MDOCS, "missing") is None
+
+
+async def test_renewals_travel_with_their_files(planner, clock, tmp_path) -> None:
+    renewals = RenewalManager(planner.db, planner)
+    plan = await planner.create_plan({"name": "Renewals", "archetype": "renewals", "settings": {"renew_target": "notify.mobile_app_sam"}}, ALEX)
+    policy = await renewals.save(
+        {"plan_id": plan["id"], "title": "Car insurance", "due_date": "2026-12-01", "repeat_every": 1, "repeat_unit": "years", "amount": 900, "assigned_to": "person.sam", "remind_target": "notify.mobile_app_alex"}, ALEX
+    )
+    await renewals.renew(policy["id"], ALEX)
+    docs = tmp_path / "src" / "docs"
+    docs.mkdir(parents=True)
+    sha = hashlib.sha256(PDF).hexdigest()
+    (docs / sha).write_bytes(PDF)
+    await renewals.add_document({"renewal_id": policy["id"], "kind": "file", "sha256": sha, "filename": "policy.pdf", "content_type": "application/pdf", "size": len(PDF)}, ALEX)
+    source = _manager(planner.db, tmp_path, "src", Now())
+    snap = await source.create_snapshot()
+    assert snap["documents"] == 1
+    manifest, dump, archive = _zip(os.path.join(source.backup_dir, snap["name"]))
+    archive.close()
+    assert manifest["documents"][0]["filenames"] == ["policy.pdf"] and len(dump["tables"]["renewal_events"]["rows"]) == 1
+    notify = {b["ha_ref"] or b["ha_entity_id"]: {u["table"] for u in b["used_by"]} for b in manifest["hardware_bindings_bridge"] if b["binding_type"] == "notify_service"}
+    assert "renewals" in notify["notify.mobile_app_alex"]
+
+    target = await _fresh(tmp_path, "dst", clock)
+    try:
+        backups = _manager(target.db, tmp_path, "dst", Now())
+        await backups.restore_file(os.path.join(source.backup_dir, snap["name"]), "replace")
+        assert (tmp_path / "dst" / "docs" / sha).read_bytes() == PDF
+        restored = RenewalManager(target.db, target)
+        (item,) = (await restored.board(plan["id"], ALEX))["items"]
+        assert (item["title"], item["due_date"], item["amount"], [d["title"] for d in item["documents"]]) == ("Car insurance", "2027-12-01", 900, ["policy.pdf"])
+        assert [h["kind"] for h in await restored.history(policy["id"], ALEX)] == ["renewed"]
+        again = await backups.restore_file(os.path.join(source.backup_dir, snap["name"]), "merge")
+        assert again["totals"]["inserted"] == 0, "nothing doubled"
+    finally:
+        await target.db.async_close()
