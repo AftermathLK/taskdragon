@@ -68,6 +68,7 @@ from .const import (
     PREF_MAINT_VIEWS,
     PRIORITIES,
     RECURRENCE_MODES,
+    RECURRENCE_CALENDAR,
     RECURRENCE_NONE,
     ROLE_CHORES,
     ROLE_GROCERIES,
@@ -1985,6 +1986,7 @@ class Planner:
             raise PlannerError("invalid", "Nothing to add")
         qty_text = (str(quantity).strip() if quantity else None) or (parsed.raw_quantity if parsed.quantity else None)
         key = name_key(name)
+        needed_by = parse_date((extra_fields or {}).get("due_date"))
         merged = False
         async with self.db.transaction():
             # Looked up under the writer lock, so two people adding "milk" at once merge instead of duplicating.
@@ -2003,6 +2005,8 @@ class Planner:
                     changes["quantity"] = combined
                 if category and category != open_match["category"]:
                     changes["category"] = category
+                if needed_by and not open_match["due_date"]:
+                    changes["due_date"] = needed_by.isoformat()
                 if changes:
                     await self.db.tx_update_task(open_match["uid"], changes)
                 uid = open_match["uid"]
@@ -2018,6 +2022,7 @@ class Planner:
                         "quantity": qty_text,
                         "category": cat,
                         "summary": name,
+                        **({"due_date": needed_by.isoformat(), "due_datetime": None} if needed_by else {}),
                     },
                 )
                 uid = done_match["uid"]
@@ -2288,6 +2293,7 @@ class Planner:
                     plan_id = action.get("plan_id") or (await self.grocery_plan() or {}).get("id")
                     if not plan_id:
                         raise PlannerError("no_plan", "No shopping list exists")
+                    due_date = parse_date(action.get("due_date"))
                     res = await self.add_shopping_item(
                         plan_id,
                         str(action.get("name") or ""),
@@ -2295,10 +2301,13 @@ class Planner:
                         category=action.get("category"),
                         quantity=action.get("quantity"),
                         source=SOURCE_BRAIN_DUMP,
+                        extra_fields={"due_date": due_date.isoformat()} if due_date else None,
                     )
                     results.append(
                         {"type": "shopping", "uid": res["task"]["uid"], "plan_id": plan_id, "summary": res["task"]["summary"], "merged": res["merged"], "ok": True}
                     )
+                elif action.get("type") in ("wishlist", "pantry") and action.get("plan_id"):
+                    results.append(await self._add_by_name(str(action["type"]), str(action["plan_id"]), str(action.get("name") or ""), actor))
                 elif action.get("type") == "task":
                     plan_id = action.get("plan_id") or (await self.chores_plan() or {}).get("id")
                     if not plan_id:
@@ -2313,6 +2322,8 @@ class Planner:
                         "estimated_minutes": action.get("estimated_minutes"),
                         "source": SOURCE_BRAIN_DUMP,
                     }
+                    if action.get("recurrence_rule"):
+                        payload |= {"recurrence_mode": RECURRENCE_CALENDAR, "recurrence_rule": action["recurrence_rule"]}
                     due_date = parse_date(action.get("due_date"))
                     if action.get("due_time"):
                         clock = re.match(r"^\s*(\d{1,2}):(\d{2})", str(action["due_time"]))
@@ -2327,6 +2338,18 @@ class Planner:
             except PlannerError as err:
                 results.append({"type": action.get("type"), "ok": False, "error": err.message, "summary": action.get("summary") or action.get("name")})
         return results
+
+    async def _add_by_name(self, kind: str, plan_id: str, name: str, actor: Actor) -> dict[str, Any]:
+        """A wishlist idea or pantry staple from a brain dump. Undo is not offered, so there is no ``uid``."""
+        if kind == "wishlist":
+            if self.hoard is None:
+                raise PlannerError("invalid", "Add wishlist items in the Wishlist view")
+            title = (await self.hoard.save_item({"plan_id": plan_id, "title": name}, actor))["title"]
+            return {"type": kind, "plan_id": plan_id, "summary": title, "merged": False, "ok": True}
+        key = name_key(name)
+        known = next((i for i in await self.db.list_pantry(plan_id) if name_key(i["name"]) == key), None)
+        item = known or await self.save_pantry_item({"plan_id": plan_id, "name": name})
+        return {"type": kind, "plan_id": plan_id, "summary": item["name"], "merged": known is not None, "ok": True}
 
     # ------------------------------------------------------------------
     # Generated tasks (Mealie prep, cook, leftovers)

@@ -684,3 +684,9 @@ async def test_undo_a_delete_after_its_section_was_deleted(hoard, planner) -> No
     await delete_then_undo(for_sam["id"], for_sam["id"])
     assert "Kayak" not in str((await hoard.board(plan["id"], SAM))["items"])
     assert "Kayak" in [i["title"] for i in (await hoard.board(plan["id"], KID))["items"]]
+
+
+async def test_brain_dump_adds_a_wishlist_idea(hoard, planner) -> None:
+    [result] = await planner.apply_actions([{"type": "wishlist", "name": "4k monitor", "plan_id": hoard.test_plan["id"]}], ALEX)
+    assert result["ok"] and result["summary"] == "4k monitor"
+    assert [i["title"] for i in (await hoard.board(hoard.test_plan["id"], ALEX))["items"]] == ["4k monitor"]

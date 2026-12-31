@@ -84,6 +84,14 @@ class BarcodeManager:
         except BarcodeError as err:
             raise PlannerError("invalid", str(err)) from err
 
+    async def _canonical(self, raw: Any, symbology: str | None) -> tuple[str, str]:
+        """``_normalize``, but a code that is linked exactly as given is that code (an 8-digit EAN-8 can look like a UPC-E)."""
+        if (symbology or "unknown") == "unknown" and isinstance(raw, str):
+            linked = await self.db.get_barcode(raw.strip())
+            if linked is not None:
+                return linked["barcode"], linked.get("symbology") or "unknown"
+        return self._normalize(raw, symbology)
+
     # ------------------------------------------------------------------
     # Settings (household-wide)
     # ------------------------------------------------------------------
@@ -203,7 +211,7 @@ class BarcodeManager:
         With ``apply_default`` a pantry staple is marked In Stock right away (the
         put-the-groceries-away flow); parts always wait for an explicit action.
         """
-        code, kind = self._normalize(raw, symbology)
+        code, kind = await self._canonical(raw, symbology)
         result: dict[str, Any] = {
             "barcode": code,
             "display": display_barcode(code),
@@ -286,7 +294,7 @@ class BarcodeManager:
         """Link a barcode to an existing item/part, or to one created on the spot from ``create``."""
         if target_type not in BARCODE_TARGETS:
             raise PlannerError("invalid", "Link the barcode to a pantry item or a maintenance part")
-        code, kind = self._normalize(raw, symbology)
+        code, kind = await self._canonical(raw, symbology)
         delta = int(default_delta_qty or 1)
         if not 1 <= delta <= MAX_DELTA:
             raise PlannerError("invalid", f"The default quantity must be between 1 and {MAX_DELTA}")
@@ -385,7 +393,7 @@ class BarcodeManager:
         }
 
     async def unbind(self, raw: Any, actor: Actor) -> dict[str, Any]:
-        code, _ = self._normalize(raw, None)
+        code, _ = await self._canonical(raw, None)
         mapping = await self.db.get_barcode(code)
         if mapping is None:
             raise _not_linked()
@@ -419,7 +427,7 @@ class BarcodeManager:
         """``use_one`` / ``restock_qty`` for parts, ``set_pantry_status`` for pantry items."""
         if action not in BARCODE_ACTIONS:
             raise PlannerError("invalid", "Unknown scan action")
-        code, _ = self._normalize(raw, symbology)
+        code, _ = await self._canonical(raw, symbology)
         mapping, view = await self._resolve(code, actor)
         if view is None:
             raise _not_linked()
@@ -490,7 +498,7 @@ class BarcodeManager:
     async def _use_part(self, view: Mapping[str, Any], amount: float, actor: Actor, code: str) -> dict[str, Any]:
         before = await self.db.row(MPARTS, view["target_id"])
         assert before is not None
-        updated = await self._maintenance.adjust_stock(before["id"], -amount, actor)
+        updated, restock = await self._maintenance.change_stock(before["id"], -amount, actor)
         event = await self._log(updated, EVENT_KIND_PART_USED, amount, actor, code)
         after = await self.db.row(MPARTS, before["id"]) or updated
         reorder = None
@@ -506,7 +514,14 @@ class BarcodeManager:
         )
         undo = self.planner.stash_undo(
             "barcode_part",
-            {"part_id": before["id"], "plan_id": before["plan_id"], "stock": before["current_stock"], "pending_ref": before.get("pending_ref"), "event_id": event["id"], "reopen": None},
+            {
+                "part_id": before["id"],
+                "plan_id": before["plan_id"],
+                "used": float(before["current_stock"] or 0) - float(updated["current_stock"] or 0),
+                "restock": restock,
+                "event_id": event["id"],
+                "reopen": None,
+            },
             actor,
         )
         fresh = await self._target(BARCODE_PART, before["id"], actor)
@@ -544,7 +559,7 @@ class BarcodeManager:
         )
         undo = self.planner.stash_undo(
             "barcode_part",
-            {"part_id": before["id"], "plan_id": before["plan_id"], "stock": before["current_stock"], "pending_ref": before.get("pending_ref"), "event_id": event["id"], "reopen": reopen},
+            {"part_id": before["id"], "plan_id": before["plan_id"], "used": -amount, "restock": None, "event_id": event["id"], "reopen": reopen},
             actor,
         )
         fresh = await self._target(BARCODE_PART, before["id"], actor)
@@ -575,7 +590,8 @@ class BarcodeManager:
             task = await self.db.get_task(payload["reopen"])
             if task is not None and task["status"] == STATUS_COMPLETED:
                 await self.planner.set_completed(task["uid"], False, actor)
-        await self.db.update_row(MPARTS, part["id"], {"current_stock": payload["stock"], "pending_ref": payload.get("pending_ref")})
+            await self.db.update_row(MPARTS, part["id"], {"pending_ref": payload["reopen"]})
+        await self._maintenance.return_stock(part["id"], payload["used"], payload.get("restock"))
         if payload.get("event_id"):
             await self.db.delete_row(MEVENTS, payload["event_id"])
         self.planner.notify([part["plan_id"]])

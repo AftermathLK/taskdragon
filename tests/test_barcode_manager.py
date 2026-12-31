@@ -6,6 +6,7 @@ import pytest
 from conftest import plan_by_name
 
 from taskdragon.barcode_manager import BarcodeManager
+from taskdragon.barcodes import expand_upce, is_valid_gtin
 from taskdragon.database import MEVENTS, MPARTS
 from taskdragon.maintenance_manager import MaintenanceManager
 from taskdragon.openfoodfacts import LookupFailed
@@ -189,3 +190,60 @@ async def test_private_targets_stay_private(planner, scan) -> None:
     await planner.delete_pantry_item(chips["id"])
     fresh = await scan.bind(SALT_BAG, ALEX, target_type="pantry_item", create={"name": "Salt"})
     assert fresh["match"]["item"]["name"] == "Salt"
+
+
+async def test_small_pack_code_links_and_is_found_again(planner, scan) -> None:
+    part, _ = await _part(planner)
+    seen = await scan.lookup("04252614", ALEX, symbology="upc_e", context="maintenance")
+    await scan.bind(seen["barcode"], ALEX, target_type="maintenance_part", target_id=part["id"], symbology=seen["symbology"])
+    for code, kind in (("04252614", "upc_e"), ("04252614", None), ("042100005264", "upc_a")):
+        assert (await scan.lookup(code, ALEX, symbology=kind))["match"]["target_id"] == part["id"]
+    assert (await scan.apply_action("04252614", ALEX, action="use_one"))["match"]["part"]["current_stock"] == 1
+    # The short code typed into a part's own number field counts, too.
+    await scan.unbind(seen["barcode"], ALEX)
+    await planner.maintenance.save_part({"id": part["id"], "mpn_gtin": "04252614"}, ALEX)
+    assert (await scan.lookup("04252614", ALEX, symbology="upc_e"))["match"]["target_id"] == part["id"]
+
+
+async def test_shop_label_scanned_as_ean_8_is_not_read_as_upc_e(planner, scan) -> None:
+    part, _ = await _part(planner)
+    code = next(c for c in (f"0{n:06d}{d}" for n in range(100000, 100200) for d in range(10)) if is_valid_gtin(c) and expand_upce(c))
+    await scan.bind(code, ALEX, target_type="maintenance_part", target_id=part["id"], symbology="ean_8")
+    assert (await scan.apply_action(code, ALEX, action="use_one"))["match"]["part"]["current_stock"] == 1
+    assert (await scan.unbind(code, ALEX))["barcode"] == code
+
+
+async def test_undoing_a_use_takes_the_part_off_the_list(planner, scan) -> None:
+    part, _ = await _part(planner)
+    await scan.bind(SALT_BAG, ALEX, target_type="maintenance_part", target_id=part["id"])
+    hardware = await plan_by_name(planner, "Hardware")
+
+    async def listed() -> list[tuple]:
+        return [(t["summary"], t["status"], t["quantity"]) for t in await planner.db.list_tasks(hardware["id"])]
+
+    used = await scan.apply_action(SALT_BAG, ALEX, action="use_one")
+    assert await listed() == [("Softener salt pellets", "needs_action", "2")]
+    await planner.undo(used["undo"], ALEX)
+    assert await listed() == []
+    stored = await planner.db.row(MPARTS, part["id"])
+    assert (stored["current_stock"], stored["pending_ref"]) == (2, None)
+
+    # It was on the list already: only the extra amount goes. Bought before: it is bought again.
+    mine = (await planner.add_shopping_item(hardware["id"], "Softener salt pellets", ALEX, quantity="3"))["task"]
+    used = await scan.apply_action(SALT_BAG, ALEX, action="use_one")
+    assert await listed() == [("Softener salt pellets", "needs_action", "5")]
+    await planner.undo(used["undo"], ALEX)
+    assert await listed() == [("Softener salt pellets", "needs_action", "3")]
+    await planner.set_completed(mine["uid"], True, ALEX)
+    used = await scan.apply_action(SALT_BAG, ALEX, action="use_one")
+    await planner.undo(used["undo"], ALEX)
+    assert [status for _, status, _ in await listed()] == ["completed"]
+
+
+async def test_undoing_a_use_keeps_what_happened_since(planner, scan) -> None:
+    part, _ = await _part(planner, current_stock=5)
+    await scan.bind(SALT_BAG, ALEX, target_type="maintenance_part", target_id=part["id"])
+    used = await scan.apply_action(SALT_BAG, ALEX, action="use_one")
+    await scan.apply_action(SALT_BAG, ALEX, action="restock_qty", quantity=6)
+    await planner.undo(used["undo"], ALEX)
+    assert (await planner.db.row(MPARTS, part["id"]))["current_stock"] == 11

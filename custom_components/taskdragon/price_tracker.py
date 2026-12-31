@@ -35,7 +35,7 @@ import time
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -349,40 +349,62 @@ async def _read_limited(response: aiohttp.ClientResponse, max_bytes: int, trunca
 # ---------------------------------------------------------------------------
 # Prices and availability
 # ---------------------------------------------------------------------------
-_NUMBER_RE = re.compile(r"\d[\d.,  ' ]*")
+_GAP = "[ \u00a0\u2007\u202f'\u2019]"
+_AMOUNT = rf"\d{{1,3}}(?:(?:[.,]|{_GAP})\d{{3}})+(?:[.,]\d{{1,2}})?(?!\d)|\d+(?:[.,]\d+)?"
+_PLAIN_AMOUNT = r"\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)?"  # after a $: "$24 999 reviews" is 24
+_CURRENCY_CODES = "USD|CAD|AUD|NZD|EUR|GBP|JPY|INR|KRW|MXN|CHF|SEK|NOK|DKK|PLN"
+_PRICED_RE = re.compile(
+    rf"(?:[$£]\s*(?P<dollar>{_PLAIN_AMOUNT})|(?:[€¥₹₩]|\b(?:{_CURRENCY_CODES})\b)\s*(?P<before>{_AMOUNT})"
+    rf"|(?<![\d.,])(?P<after>{_AMOUNT})\s*(?:[€£¥₹₩$](?!\s*\d)|(?:{_CURRENCY_CODES})\b))"
+)
+_ANY_AMOUNT_RE = re.compile(rf"(?<![\d.,])(?P<any>{_AMOUNT})(?!\d|\s*%)")
+# "$1,299 00": the cents in an element of their own.
+_CENTS_APART_RE = re.compile(rf"^\D*(?P<whole>\d{{1,3}}(?:[.,]\d{{3}})+|\d+)\s+(?P<cents>\d{{2}})\s*(?:[$€£]\s*)?$")
+_NOT_THE_PRICE_BEFORE = re.compile(r"\b(?:was|were|list(?: price)?|reg(?:ular(?:ly)?)?|msrp|rrp|orig(?:inal(?:ly)?)?|save[sd]?|saving|before|compare at)\b[\s.:]*$", re.IGNORECASE)
+_NOT_THE_PRICE_AFTER = re.compile(r"^\s*(?:off|savings?|discount|rebate|coupon|gift card)\b", re.IGNORECASE)
 _CURRENCY_SIGNS = {"$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY", "₹": "INR", "₩": "KRW"}
 _IN_STOCK = {"instock", "in stock", "limitedavailability", "onlineonly", "instoreonly", "preorder", "presale", "backorder", "available", "in_stock", "true"}
 _OUT_OF_STOCK = {"outofstock", "out of stock", "soldout", "sold out", "discontinued", "out_of_stock", "unavailable", "currently unavailable", "oos", "false"}
 
 
+def _amount(raw: str, bare: bool) -> float | None:
+    """One number as written in any country: 1,299.99, 1.299,99, 1 299,99, 1'299.00, 12,5."""
+    raw = re.sub(_GAP, "", raw)
+    comma, dot = raw.rfind(","), raw.rfind(".")
+    if comma >= 0 and dot >= 0:
+        raw = raw.replace(".", "").replace(",", ".") if comma > dot else raw.replace(",", "")
+    elif comma >= 0 or dot >= 0:
+        sep = "," if comma >= 0 else "."
+        head, _, tail = raw.rpartition(sep)
+        # Three digits after it make a thousands separator, except in "0.999" and in machine-written numbers ("1.299").
+        thousands = len(tail) == 3 and head.strip("0") and (raw.count(sep) > 1 or sep == "," or not bare)
+        raw = raw.replace(sep, "") if thousands else head.replace(sep, "") + "." + tail
+    try:
+        number = float(raw)
+    except ValueError:
+        return None
+    return round(number, 2) if 0 < number < MAX_PRICE else None
+
+
 def parse_price(value: Any) -> float | None:
-    """A positive price from ``19.99``, ``"$1,299.99"``, ``"1.299,99 €"`` or ``"USD 249"``; None otherwise."""
+    """A positive price from ``19.99``, ``"$1,299.99"``, ``"1.299,99 €"``, ``"3 for $10"`` or ``"Was $79 Now $49"``; None otherwise."""
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
         number = float(value)
         return round(number, 2) if 0 < number < MAX_PRICE else None
     text = str(value or "").strip()[:200]
-    match = _NUMBER_RE.search(text)
-    if not match:
+    apart = _CENTS_APART_RE.match(text)
+    if apart:
+        return _amount(re.sub(r"[.,]", "", apart.group("whole")) + "." + apart.group("cents"), True)
+    # A number with a currency is the price; the 3 in "3 for $10" and the 20 in "Save 20%" are not.
+    found = list(_PRICED_RE.finditer(text))
+    prices = [m for m in found if not _NOT_THE_PRICE_BEFORE.search(text[: m.start()]) and not _NOT_THE_PRICE_AFTER.match(text[m.end():])]
+    match = next(iter(prices or found), None) or _ANY_AMOUNT_RE.search(text)
+    if match is None:
         return None
-    raw = re.sub(r"[  ' ]", "", match.group(0)).rstrip(".,")
-    if "," in raw and "." in raw:
-        if raw.rfind(",") > raw.rfind("."):
-            raw = raw.replace(".", "").replace(",", ".")
-        else:
-            raw = raw.replace(",", "")
-    elif "," in raw:
-        head, _, tail = raw.rpartition(",")
-        raw = head.replace(",", "") + "." + tail if raw.count(",") == 1 and len(tail) == 2 else raw.replace(",", "")
-    elif raw.count(".") > 1:
-        head, _, tail = raw.rpartition(".")
-        raw = raw.replace(".", "") if len(tail) == 3 else head.replace(".", "") + "." + tail
-    try:
-        number = float(raw)
-    except ValueError:
-        return None
-    return round(number, 2) if 0 < number < MAX_PRICE else None
+    raw = next(group for group in match.groups() if group)
+    return _amount(raw, bare=raw == text)
 
 
 def currency_from_text(text: Any) -> str | None:
@@ -405,6 +427,8 @@ def normalize_availability(value: Any) -> bool | None:
     if tail in _IN_STOCK or text in _IN_STOCK:
         return True
     if tail in _OUT_OF_STOCK or text in _OUT_OF_STOCK:
+        return False
+    if re.search(r"\b(?:not|no longer|isn't|aren't|0|zero)\s+(?:\w+\s+){0,2}in stock\b|^(?:currently\s+)?(?:not|no longer)\s+(?:currently\s+)?available\W*$", text):
         return False
     if any(word in text for word in ("out of stock", "sold out", "unavailable", "no longer available", "discontinued")):
         return False
@@ -438,22 +462,6 @@ def _as_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else [value]
 
 
-def _walk(node: Any, depth: int = 0, budget: list[int] | None = None) -> Iterator[Mapping[str, Any]]:
-    """Every JSON object inside ``node`` (depth- and size-bounded)."""
-    budget = budget if budget is not None else [5000]
-    if depth > 14 or budget[0] <= 0:
-        return
-    if isinstance(node, list):
-        for child in node:
-            yield from _walk(child, depth + 1, budget)
-    elif isinstance(node, dict):
-        budget[0] -= 1
-        yield node
-        for child in node.values():
-            if isinstance(child, (list, dict)):
-                yield from _walk(child, depth + 1, budget)
-
-
 def _image_url(value: Any, base: str) -> str | None:
     for candidate in _as_list(value):
         if isinstance(candidate, Mapping):
@@ -465,36 +473,67 @@ def _image_url(value: Any, base: str) -> str | None:
     return None
 
 
-def _offer_quotes(offers: Any) -> list[tuple[float, str | None, bool | None]]:
-    quotes: list[tuple[float, str | None, bool | None]] = []
+@dataclass(frozen=True)
+class _Quote:
+    price: float
+    currency: str | None
+    in_stock: bool | None
+    used: bool = False  # used, refurbished or damaged
+
+
+# Prices in a priceSpecification that nobody pays.
+_REFERENCE_PRICES = {"ListPrice", "StrikethroughPrice", "MSRP", "SRP", "InvoicePrice", "MinimumAdvertisedPrice"}
+
+
+def _is_used(node: Mapping[str, Any]) -> bool:
+    condition = " ".join(str(c) for c in _as_list(node.get("itemCondition")) if isinstance(c, str)).lower()
+    return any(word in condition for word in ("used", "refurbished", "damaged", "renewed", "open box", "openbox"))
+
+
+def _spec_price(specs: Any) -> tuple[float, str | None] | None:
+    """The price to pay from a list of price specifications (a sale price before a plain one, never the list price)."""
+    found = []
+    for spec in _as_list(specs)[:50]:
+        if not isinstance(spec, Mapping):
+            continue
+        price = parse_price(spec.get("price"))
+        kind = str(spec.get("priceType") or "").rsplit("/", 1)[-1]
+        if price is not None:
+            found.append((kind in _REFERENCE_PRICES, kind != "SalePrice", price, spec.get("priceCurrency")))
+    if not found:
+        return None
+    best = min(found, key=lambda f: f[:2])
+    return best[2], best[3]
+
+
+def _offer_quotes(offers: Any) -> list[_Quote]:
+    quotes: list[_Quote] = []
     for offer in _as_list(offers)[:200]:
         if not isinstance(offer, Mapping):
             continue
-        kinds = _types(offer)
-        price = parse_price(offer.get("lowPrice")) if "AggregateOffer" in kinds else None
+        group = "AggregateOffer" in _types(offer)
+        price = parse_price(offer.get("lowPrice")) if group else None
         if price is None:
             price = parse_price(offer.get("price"))
         currency = offer.get("priceCurrency")
         if price is None:
-            for spec in _as_list(offer.get("priceSpecification")):
-                if isinstance(spec, Mapping) and parse_price(spec.get("price")) is not None:
-                    price = parse_price(spec.get("price"))
-                    currency = currency or spec.get("priceCurrency")
-                    break
-        availability = normalize_availability(offer.get("availability"))
-        if price is not None:
-            quotes.append((price, str(currency)[:8] if currency else None, availability))
-        if "AggregateOffer" in kinds and offer.get("offers"):
-            quotes.extend(_offer_quotes(offer.get("offers")))
+            spec = _spec_price(offer.get("priceSpecification"))
+            if spec is not None:
+                price, currency = spec[0], currency or spec[1]
+        nested = _offer_quotes(offer.get("offers")) if group and offer.get("offers") else []
+        # A range over new and used offers starts at a used one; the offers themselves say which is which.
+        mixed = any(q.used for q in nested) and not all(q.used for q in nested)
+        if price is not None and not mixed:
+            quotes.append(_Quote(price, str(currency)[:8] if currency else None, normalize_availability(offer.get("availability")), _is_used(offer)))
+        quotes.extend(nested)
     return quotes
 
 
-def _best_quote(quotes: list[tuple[float, str | None, bool | None]]) -> tuple[float, str | None, bool | None] | None:
-    if not quotes:
-        return None
-    buyable = [q for q in quotes if q[2] is not False]
-    pool = buyable or quotes
-    return min(pool, key=lambda q: q[0])
+def _best_quote(quotes: list[_Quote]) -> _Quote | None:
+    """The cheapest new one that can be bought; a used one only counts when the page sells nothing else."""
+    pool = [q for q in quotes if not q.used] or quotes
+    pool = [q for q in pool if q.in_stock is not False] or pool
+    return min(pool, key=lambda q: q.price, default=None)
 
 
 def _jsonld_documents(soup: BeautifulSoup) -> Iterator[Any]:
@@ -512,33 +551,81 @@ def _jsonld_documents(soup: BeautifulSoup) -> Iterator[Any]:
                 continue
 
 
+_PRODUCT_TYPES = {"Product", "ProductGroup", "IndividualProduct", "ProductModel", "Vehicle"}
+# Products under these keys are other products ("customers also bought").
+_OTHER_PRODUCTS = {"isRelatedTo", "isSimilarTo", "isAccessoryOrSparePartFor", "isConsumableFor", "itemListElement", "isVariantOf", "hasVariant"}
+
+
+@dataclass
+class _PageData:
+    products: list[Mapping[str, Any]] = field(default_factory=list)
+    others: list[Mapping[str, Any]] = field(default_factory=list)
+    offers: list[Mapping[str, Any]] = field(default_factory=list)  # not part of any product
+
+
+def _collect(node: Any, data: _PageData, other: bool = False, in_product: bool = False, depth: int = 0, budget: list[int] | None = None) -> None:
+    """Sort a page's structured data into its products, related products and loose offers (depth- and size-bounded)."""
+    budget = budget if budget is not None else [5000]
+    if depth > 14 or budget[0] <= 0:
+        return
+    if isinstance(node, list):
+        for child in node:
+            _collect(child, data, other, in_product, depth + 1, budget)
+    elif isinstance(node, dict):
+        budget[0] -= 1
+        kinds = _types(node)
+        if kinds & _PRODUCT_TYPES:
+            (data.others if other else data.products).append(node)
+            in_product = True
+        elif kinds & {"Offer", "AggregateOffer"} and not in_product and not other:
+            data.offers.append(node)
+        for key, child in node.items():
+            if isinstance(child, (list, dict)):
+                _collect(child, data, other or key in _OTHER_PRODUCTS, in_product, depth + 1, budget)
+
+
+def _product_quotes(product: Mapping[str, Any]) -> list[_Quote]:
+    quotes = _offer_quotes(product.get("offers"))
+    if not quotes and "ProductGroup" in _types(product):
+        for variant in _as_list(product.get("hasVariant"))[:100]:
+            if isinstance(variant, Mapping):
+                quotes.extend(_offer_quotes(variant.get("offers")))
+    return quotes
+
+
+def _likeness(product: Mapping[str, Any], page_words: set[str], url: str) -> float:
+    """How much a product looks like the one the page is about: its address, else its name in the page's title."""
+    path = urlsplit(url).path.rstrip("/")
+    for key in ("url", "@id"):
+        link = product.get(key)
+        if isinstance(link, str) and len(path) > 1 and urlsplit(urljoin(url, link)).path.rstrip("/") == path:
+            return 2.0
+    words = set(re.findall(r"[a-z0-9]+", str(product.get("name") or "").lower()))
+    return len(words & page_words) / len(words) if words else 0.0
+
+
 def _from_jsonld(soup: BeautifulSoup, base: str, out: Extraction) -> bool:
-    products: list[Mapping[str, Any]] = []
-    loose_offers: list[Mapping[str, Any]] = []
+    data = _PageData()
     for document in _jsonld_documents(soup):
-        for node in _walk(document):
-            kinds = _types(node)
-            if kinds & {"Product", "ProductGroup", "IndividualProduct", "ProductModel", "Vehicle"}:
-                products.append(node)
-            elif kinds & {"Offer", "AggregateOffer"}:
-                loose_offers.append(node)
-    for product in products:
+        _collect(document, data)
+    title = " ".join(filter(None, (_meta(soup, ("property", "og:title")), soup.title.get_text() if soup.title else None)))
+    page_words = set(re.findall(r"[a-z0-9]+", f"{title} {unquote(urlsplit(base).path)}".lower()))
+    products = data.products or data.others
+    likeness = {id(product): _likeness(product, page_words, base) for product in products}
+    ranked = sorted(products, key=lambda product: -likeness[id(product)])  # stable: the first one listed wins a tie
+    for product in ranked:
+        # The page's own product without a price here: leave it to the page's tags, not to some other product.
+        if likeness[id(product)] < 0.5 <= likeness[id(ranked[0])]:
+            break
         out.title = out.title or _clean_text(product.get("name"))
         out.image = out.image or _image_url(product.get("image"), base)
-        quotes = _offer_quotes(product.get("offers"))
-        if not quotes and "ProductGroup" in _types(product):
-            for variant in _as_list(product.get("hasVariant"))[:100]:
-                if isinstance(variant, Mapping):
-                    quotes.extend(_offer_quotes(variant.get("offers")))
-        best = _best_quote(quotes)
+        best = _best_quote(_product_quotes(product))
         if best is not None:
-            out.price, out.currency, out.in_stock = best
-            out.method = "jsonld"
+            out.price, out.currency, out.in_stock, out.method = best.price, best.currency, best.in_stock, "jsonld"
             return True
-    best = _best_quote(_offer_quotes(loose_offers))
+    best = _best_quote(_offer_quotes(data.offers))
     if best is not None:
-        out.price, out.currency, out.in_stock = best
-        out.method = "jsonld"
+        out.price, out.currency, out.in_stock, out.method = best.price, best.currency, best.in_stock, "jsonld"
         return True
     return False
 
@@ -678,9 +765,9 @@ def _select_value(soup: BeautifulSoup, spec: str, split_cents: bool = False) -> 
         value = tag.get(attr)
         return " ".join(value) if isinstance(value, list) else (str(value) if value is not None else None)
     if split_cents:
-        numbers = [part for part in (s.strip() for s in tag.stripped_strings) if re.fullmatch(r"\d+", part)]
-        if len(numbers) >= 2 and len(numbers[-1]) == 2:
-            return "".join(numbers[:-1]) + "." + numbers[-1]
+        numbers = [part.strip(".") for part in tag.stripped_strings if re.fullmatch(r"\.?(?:\d{1,3}(?:,\d{3})+|\d+)\.?", part)]
+        if len(numbers) >= 2 and len(numbers[1]) == 2:
+            return numbers[0].replace(",", "") + "." + numbers[1]
     if tag.name == "meta":
         return str(tag.get("content") or "")
     return tag.get("content") or tag.get_text(" ", strip=True)
@@ -813,13 +900,22 @@ def matches_query(title: str, tokens: list[str]) -> bool:
     return all(any(word == token or word.startswith(token) for word in words) for token in tokens)
 
 
+_DEAL_EXTRA_AFTER = re.compile(r"^\+?\s*(?:off|gift\s*card|gc|e-?gc|credits?|rebate|cash\s?back|back|coupon|savings?|discount|shipping|s&h)\b", re.IGNORECASE)
+_DEAL_EXTRA_BEFORE = re.compile(
+    r"(?:\$\s?[\d.,]+\s+off|\b(?:save|saves|saving|was|reg\.?|list|msrp|orig(?:inally)?\.?|orders?|spend|over|minimum|min\.?))\s*(?:of\s+|over\s+|up\s+to\s+)?$",
+    re.IGNORECASE,
+)
+
+
 def first_dollar_price(text: str) -> float | None:
-    match = _DEAL_PRICE_RE.search(text or "")
-    if not match:
-        return None
-    whole = match.group(1).replace(",", "")
-    cents = (match.group(2) or "").ljust(2, "0") if match.group(2) else "00"
-    return parse_price(f"{whole}.{cents}")
+    """The price in a deal title: the 499 in "Buy 1 get $10 GC: TV $499", and nothing in "$5 off $50"."""
+    text = text or ""
+    for match in _DEAL_PRICE_RE.finditer(text):
+        if _DEAL_EXTRA_AFTER.match(text[match.end():]) or _DEAL_EXTRA_BEFORE.search(text[: match.start()]):
+            continue
+        cents = (match.group(2) or "").ljust(2, "0")
+        return parse_price(f"{match.group(1).replace(',', '')}.{cents}")
+    return None
 
 
 def _iso(moment: datetime | None) -> str | None:

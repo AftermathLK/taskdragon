@@ -93,3 +93,15 @@ def test_best_match_needs_real_overlap() -> None:
     assert best_match("Filtrete 16x25x4 furnace filter, 2 pack", parts, "part_name")["id"] == "p1"
     assert best_match("Organic peanut butter", parts, "part_name") is None
     assert best_match(None, parts, "part_name") is None
+
+
+def test_upc_e_can_come_back_expanded_or_typed_in() -> None:
+    first, kind = normalize_barcode("04252614", "upc_e")
+    assert normalize_barcode(first, kind) == (first, "upc_e")  # the card links the code it was given
+    assert normalize_barcode("042100005264", "upc_e")[0] == first
+    assert normalize_barcode("04252614") == (first, "upc_e")  # typed in by hand
+    # EAN-8 stays what it is, and a bad code is still refused.
+    assert normalize_barcode("96385074") == ("96385074", "ean_8") and normalize_barcode("96385074", "ean_8")[0] == "96385074"
+    for bad in ("0042100005265", "4006381333931"):
+        with pytest.raises(BarcodeError):
+            normalize_barcode(bad, "upc_e")

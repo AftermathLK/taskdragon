@@ -459,3 +459,18 @@ async def test_validation_rejects_bad_input(planner, maint) -> None:
     with pytest.raises(PlannerError):
         await planner.update_plan(plan["id"], {"settings": {"notify_service": "script.unlock_door"}}, ALEX)
     assert SYSTEM.user_id is None
+
+
+async def test_undoing_a_completion_takes_its_parts_off_the_list(planner, maint) -> None:
+    plan = await _plan(planner)
+    obj = await maint.save_object({"plan_id": plan["id"], "name": "Furnace"}, ALEX)
+    part = await maint.save_part({"plan_id": plan["id"], "object_id": obj["id"], "part_name": "Filter 16x25", "current_stock": 2, "reorder_threshold": 1}, ALEX)
+    task = await maint.save_task({"object_id": obj["id"], "name": "Replace filter", "schedule_mode": "rolling", "interval_value": 1, "interval_unit": "months", "parts": [{"part_id": part["id"], "quantity": 1}]}, ALEX)
+    hardware = await plan_by_name(planner, "Hardware")
+    done = await maint.complete(task["id"], ALEX)
+    assert [t["summary"] for t in await planner.db.list_tasks(hardware["id"])] == ["Filter 16x25"]
+    await maint.adjust_stock(part["id"], 4, ALEX)
+    await planner.undo(planner.stash_undo("maint_completion", done["undo"], ALEX), ALEX)
+    assert await planner.db.list_tasks(hardware["id"]) == []
+    stored = await maint._part(part["id"])
+    assert (stored["current_stock"], stored["pending_ref"]) == (6, None)

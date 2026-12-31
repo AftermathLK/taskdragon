@@ -75,7 +75,8 @@ def normalize_barcode(raw: Any, symbology: str | None = None) -> tuple[str, str]
 
     Retail codes become GTIN-13 (or EAN-8). A 12/13-digit string with a valid
     check digit is treated as retail even when the scanner did not say so, so
-    typed-in codes match scanned ones.
+    typed-in codes match scanned ones. That includes the 8 digits of a UPC-E, and a
+    UPC-E that comes back in its long form (the card links the code it was given).
     """
     text = _CONTROL_RE.sub("", str(raw or "")).strip()
     match = _GS1_PREFIX_RE.match(text)
@@ -88,6 +89,8 @@ def normalize_barcode(raw: Any, symbology: str | None = None) -> tuple[str, str]
     kind = (symbology or "").lower().replace("-", "_")
     if kind == "upc_e":
         expanded = expand_upce(text)
+        if expanded is None and is_valid_gtin(text) and (len(text) == 12 or (len(text) == 13 and text.startswith("0"))):
+            expanded = text[-12:]
         if expanded is None:
             raise BarcodeError("That UPC-E code has a bad check digit")
         return "0" + expanded, "upc_e"
@@ -100,6 +103,11 @@ def normalize_barcode(raw: Any, symbology: str | None = None) -> tuple[str, str]
                 return digits, kind if kind in RETAIL else "ean_13"
             if len(digits) == 14 and is_valid_gtin(digits) and digits.startswith("0"):
                 return digits[1:], kind if kind in RETAIL else "ean_13"
+            if len(digits) == 8 and kind not in RETAIL and (digits.startswith("0") or not is_valid_gtin(digits)):
+                # Typed in by hand. An EAN-8 starting with 0 is only for a shop's own labels, so this is a UPC-E.
+                expanded = expand_upce(digits)
+                if expanded is not None:
+                    return "0" + expanded, "upc_e"
             if len(digits) == 8 and is_valid_gtin(digits):
                 return digits, kind if kind in RETAIL else "ean_8"
             if kind in RETAIL:

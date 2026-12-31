@@ -292,3 +292,28 @@ async def test_retired_plan_icons_are_replaced(planner) -> None:
     await planner.ensure_defaults()
     assert (await planner.db.get_plan(plan["id"]))["icon"] == "mdi:tools"
     assert all(p["icon"] != "mdi:home-wrench" for p in await planner.db.list_plans(include_archived=True))
+
+
+async def test_brain_dump_repeats_days_and_named_lists(planner) -> None:
+    chores = await plan_by_name(planner, "Daily Chores")
+    pantry = await plan_by_name(planner, "Pantry & Spices")
+    groceries = await planner.grocery_plan()
+    results = await planner.apply_actions(
+        [
+            {"type": "task", "summary": "Trash", "plan_id": chores["id"], "due_date": "2026-10-27", "recurrence_rule": "FREQ=WEEKLY;BYDAY=TU"},
+            {"type": "shopping", "name": "Flowers", "plan_id": groceries["id"], "due_date": "2026-10-28"},
+            {"type": "pantry", "name": "Rice", "plan_id": pantry["id"]},
+            {"type": "pantry", "name": "rice", "plan_id": pantry["id"]},
+        ],
+        ALEX,
+    )
+    assert all(r["ok"] for r in results), results
+    trash = await planner.db.get_task(results[0]["uid"])
+    assert (trash["recurrence_mode"], trash["recurrence_rule"], trash["due_date"]) == ("calendar", "FREQ=WEEKLY;BYDAY=TU", "2026-10-27")
+    assert (await planner.db.get_task(results[1]["uid"]))["due_date"] == "2026-10-28"
+    assert [r["merged"] for r in results[2:]] == [False, True] and "uid" not in results[2]
+    assert [i["name"] for i in await planner.db.list_pantry(pantry["id"])] == ["Rice"]
+    # A day for something already on the list is kept, too.
+    await planner.add_shopping_item(groceries["id"], "Candles", ALEX)
+    [again] = await planner.apply_actions([{"type": "shopping", "name": "candles", "plan_id": groceries["id"], "due_date": "2026-10-30"}], ALEX)
+    assert again["merged"] and (await planner.db.get_task(again["uid"]))["due_date"] == "2026-10-30"

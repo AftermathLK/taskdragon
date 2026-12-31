@@ -123,6 +123,153 @@ def test_extract_when(phrase: str, due: str, bucket: str | None) -> None:
     assert info.bucket == bucket
 
 
+@pytest.fixture
+def home(ctx: BrainDumpContext) -> BrainDumpContext:
+    ctx.plans = [
+        *PLANS,
+        {"id": "wish", "name": "Wishlist & Gifts", "archetype": "wishlist_hoard", "settings": {}},
+        {"id": "pantry", "name": "Pantry & Spices", "archetype": "pantry_spices", "settings": {}},
+    ]
+    return ctx
+
+
+def _tasks(text: str, ctx: BrainDumpContext) -> list[tuple]:
+    return [(a["summary"], a["due_date"], a["due_time"]) for a in parse_with_rules(text, ctx) if a["type"] == "task"]
+
+
+def _items(text: str, ctx: BrainDumpContext) -> list[str]:
+    actions = parse_with_rules(text, ctx)
+    assert {a["type"] for a in actions} == {"shopping"}, actions
+    return [a["name"] for a in actions]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Add dentist appointment tomorrow at 3", ("Dentist appointment", "2026-10-28", "15:00")),
+        ("add oil change on Friday", ("Oil change", "2026-10-30", None)),
+        ("Call mom tomorrow 7pm", ("Call mom", "2026-10-28", "19:00")),
+        ("Call the dentist at 9 a.m. tomorrow", ("Call the dentist", "2026-10-28", "09:00")),
+        ("dinner with Bob Sat at 6", ("Dinner with Bob", "2026-10-31", "18:00")),
+        ("remind me in 30 minutes to check the oven", ("Check the oven", "2026-10-27", "21:30")),
+        ("remind me in 4 hours to lock up", ("Lock up", "2026-10-28", "01:00")),
+        ("clean the vents in 4 months", ("Clean the vents", "2027-02-27", None)),
+        ("Remind me tomorrow to call mom", ("Call mom", "2026-10-28", None)),
+        ("appointment 11/5/26 at 10:15", ("Appointment", "2026-11-05", "10:15")),
+        ("Anniversary May 5, 2028", ("Anniversary", "2028-05-05", None)),
+    ],
+)
+def test_dates_and_times_are_kept(text: str, expected: tuple, ctx: BrainDumpContext) -> None:
+    assert _tasks(text, ctx) == [expected]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Declutter 2 closets", "Marinate 2 steaks", "Separate 3 bins", "Make 1/2 batch of cookies", "Clean the sun room",
+        "Replace the night light", "Look at 2 houses", "March 3 miles", "Read John 3:16", "Submit the form by 2/30",
+        "Prep for tomorrow's party", "Pack the weekend bag", 'Cut 3/4" plywood', "Take pills every 4 hours", "Write the weekly report",
+    ],
+)
+def test_words_that_only_look_like_dates_stay(text: str, ctx: BrainDumpContext) -> None:
+    assert _tasks(text, ctx) == [(text, None, None)]
+
+
+def test_february_29_waits_for_a_leap_year() -> None:
+    leap = BrainDumpContext(now=datetime(2028, 3, 5, 10, tzinfo=TZ), plans=PLANS)
+    assert _tasks("pay taxes on 2/29", leap) == [("Pay taxes", "2032-02-29", None)]
+    assert _tasks("pay taxes on Feb 29", leap) == [("Pay taxes", "2032-02-29", None)]
+
+
+def test_one_list_is_not_split_into_chores(ctx: BrainDumpContext) -> None:
+    assert _items("Buy milk and water", ctx) == ["Milk", "Water"]
+    assert _items("Buy rollers and paint", ctx) == ["Rollers", "Paint"]
+    assert _items("we need bread, milk, and paint brushes", ctx) == ["Bread", "Milk", "Paint brushes"]
+    assert _items("buy M&Ms, eggs & half & half", ctx) == ["M&Ms", "Eggs", "Half & half"]
+    assert _items("Add 1/2 gallon of milk", ctx) == ["Milk"]
+    # Still two things when the second is something to do.
+    assert split_clauses("buy milk and water the plants") == ["buy milk", "water the plants"]
+    assert split_clauses("pick up the toys and vacuum") == ["pick up the toys", "vacuum"]
+
+
+def test_full_stops_inside_a_sentence(ctx: BrainDumpContext) -> None:
+    assert _tasks("Call Dr. Smith tomorrow", ctx) == [("Call Dr. Smith", "2026-10-28", None)]
+    assert split_clauses("Buy 2 lbs. of beef. Call mom") == ["Buy 2 lbs of beef", "Call mom"]
+    assert split_clauses("Call at 9 a.m. Buy milk") == ["Call at 9 am", "Buy milk"]
+
+
+@pytest.mark.parametrize("text", ["Remind Sam to take out the trash", "ask sam to take out the trash", "Please tell Sam Smith to take out the trash", "Have Sam take out the trash"])
+def test_assigning_works_in_any_case(text: str, ctx: BrainDumpContext) -> None:
+    [action] = parse_with_rules(text, ctx)
+    assert (action["summary"], action["assigned_to"]) == ("Take out the trash", ["person.sam"])
+
+
+def test_get_someone_something_is_not_an_assignment(ctx: BrainDumpContext) -> None:
+    [action] = parse_with_rules("Get Sam a birthday gift", ctx)
+    assert (action["summary"], action["assigned_to"]) == ("Get Sam a birthday gift", [])
+
+
+def test_curly_apostrophes(ctx: BrainDumpContext) -> None:
+    assert _items("we\u2019re out of milk", ctx) == ["Milk"]
+    assert _tasks("don\u2019t forget to call mom", ctx) == [("Call mom", None, None)]
+
+
+@pytest.mark.parametrize(
+    ("text", "summary", "minutes"),
+    [
+        ("clean the garage takes 1.5 hours", "Clean the garage", 90),
+        ("clean the garage 1 hour 30 minutes", "Clean the garage", 90),
+        ("clean the garage 1h30m", "Clean the garage", 90),
+        ("clean the garage 1 1/2 hours", "Clean the garage", 90),
+        ("clean the garage for an hour and a half", "Clean the garage", 90),
+        ("practice piano for 45 minutes", "Practice piano", 45),
+        ("it takes 2 hours to clean the oven", "Clean the oven", 120),
+    ],
+)
+def test_time_estimates(text: str, summary: str, minutes: int, ctx: BrainDumpContext) -> None:
+    [action] = parse_with_rules(text, ctx)
+    assert (action["summary"], action["estimated_minutes"]) == (summary, minutes)
+
+
+@pytest.mark.parametrize(
+    ("text", "summary", "rule", "due"),
+    [
+        ("take out the trash every Tuesday", "Take out the trash", "FREQ=WEEKLY;BYDAY=TU", "2026-10-27"),
+        ("water plants every Mon, Wed and Fri", "Water plants", "FREQ=WEEKLY;BYDAY=MO,WE,FR", "2026-10-28"),
+        ("yoga on Tuesdays and Thursdays at 6pm", "Yoga", "FREQ=WEEKLY;BYDAY=TU,TH", "2026-10-29"),  # 6 PM has gone by
+        ("Date night every other Friday", "Date night", "FREQ=WEEKLY;INTERVAL=2;BYDAY=FR", "2026-10-30"),
+        ("feed the cat every day at 8am", "Feed the cat", "FREQ=DAILY", "2026-10-28"),
+        ("take vitamins daily", "Take vitamins", "FREQ=DAILY", "2026-10-27"),
+        ("pay rent on the 1st of every month", "Pay rent", "FREQ=MONTHLY;BYMONTHDAY=1", "2026-11-01"),
+        ("buy milk every Friday", "Buy milk", "FREQ=WEEKLY;BYDAY=FR", "2026-10-30"),
+        ("change the furnace filter every 3 months", "Change the furnace filter", "FREQ=MONTHLY;INTERVAL=3", None),
+    ],
+)
+def test_repeats(text: str, summary: str, rule: str, due: str | None, ctx: BrainDumpContext) -> None:
+    [action] = parse_with_rules(text, ctx)
+    assert (action["summary"], action["recurrence_rule"], action["due_date"]) == (summary, rule, due)
+
+
+def test_shopping_with_a_day(ctx: BrainDumpContext) -> None:
+    [flowers] = parse_with_rules("buy flowers tomorrow", ctx)
+    assert (flowers["name"], flowers["due_date"]) == ("Flowers", "2026-10-28")
+    [milk] = parse_with_rules("add milk to the grocery list tomorrow", ctx)
+    assert (milk["name"], milk["due_date"]) == ("Milk", "2026-10-28")
+    [plywood] = parse_with_rules("buy plywood 3/4", ctx)
+    assert "due_date" not in plywood
+
+
+def test_wishlist_and_pantry_by_name(home: BrainDumpContext) -> None:
+    wish = {"type": "wishlist", "name": "4k monitor", "plan_id": "wish"}
+    assert parse_with_rules("add 4k monitor to my wish list", home) == [wish]
+    assert parse_with_rules("add 4k monitor to my wishlist", home) == [wish]
+    assert parse_with_rules("add rice to the pantry list", home) == [{"type": "pantry", "name": "Rice", "plan_id": "pantry"}]
+    assert _tasks("put the cans in the pantry", home) == [("Put the cans in the pantry", None, None)]
+    reply = {"actions": [{"type": "task", "summary": "4k monitor", "plan_id": "wish"}, {"type": "task", "summary": "Trash", "plan_id": "chores", "recurrence_rule": "FREQ=WEEKLY;BYDAY=TU"}, {"type": "task", "summary": "Bad", "plan_id": "chores", "recurrence_rule": "FREQ=SECONDLY"}]}
+    first, second, third = normalize_llm_actions(reply, home)
+    assert first == wish and second["recurrence_rule"] == "FREQ=WEEKLY;BYDAY=TU" and "recurrence_rule" not in third
+
+
 def test_bare_add_is_shopping(ctx: BrainDumpContext) -> None:
     [action] = parse_with_rules("add bananas", ctx)
     assert action == {"type": "shopping", "name": "Bananas", "quantity": None, "category": "Produce", "plan_id": "groc"}

@@ -209,6 +209,26 @@ async def test_fetcher_size_cap_and_status() -> None:
         ("12,99 €", 12.99),
         ("1.299.000", 1299000.0),
         ("Now $49.00 (was $79)", 49.0),
+        ("Was $79.00 Now $49.00", 49.0),
+        ("$1,299 00", 1299.0),
+        ("$ 249 97", 249.97),
+        ("24.99 39.99", 24.99),
+        ("$24.99 - $39.99", 24.99),
+        ("$24 999 reviews", 24.0),
+        ("1.299 €", 1299.0),
+        ("€ 1.299", 1299.0),
+        ("0.999 €", 1.0),
+        ("12,5 €", 12.5),
+        ("1 299,00 €", 1299.0),
+        ("1'299.00 CHF", 1299.0),
+        ("US$1,299", 1299.0),
+        ("1,299", 1299.0),
+        ("1.299", 1.3),  # a bare number in a page's data uses a decimal point
+        ("3 for $10", 10.0),
+        ("Save 20% now $15.99", 15.99),
+        ("Save $20 $79.99", 79.99),
+        ("Pack of 4 $12.99", 12.99),
+        ("20% off", None),
         ("free", None),
         ("0", None),
         (True, None),
@@ -226,6 +246,9 @@ def test_availability_words() -> None:
     assert normalize_availability("In Stock.") is True
     assert normalize_availability("PreOrder") is True
     assert normalize_availability("") is None and normalize_availability("maybe") is None
+    for sold_out in ("Not in stock", "0 in stock", "Not currently in stock", "No longer in stock", "Not available"):
+        assert normalize_availability(sold_out) is False, sold_out
+    assert normalize_availability("Only 2 left in stock") is True and normalize_availability("10 in stock") is True
 
 
 def _page(head: str = "", body: str = "") -> bytes:
@@ -259,6 +282,60 @@ def test_jsonld_aggregate_offer_and_trailing_comma() -> None:
     assert found.price == 89.0 and found.method == "jsonld"
 
 
+def _data(value: dict, title: str = "OLED TV 55 | Shop", head: str = "") -> bytes:
+    return f"<html><head><title>{title}</title>{head}<script type='application/ld+json'>{json.dumps(value)}</script></head></html>".encode()
+
+
+def _product(name: str = "OLED TV 55", **fields) -> dict:
+    return {"@type": "Product", "name": name, **fields}
+
+
+def _offer(price: float, condition: str | None = None, stock: str = "InStock") -> dict:
+    offer = {"@type": "Offer", "price": price, "priceCurrency": "USD", "availability": f"https://schema.org/{stock}"}
+    return {**offer, "itemCondition": f"https://schema.org/{condition}Condition"} if condition else offer
+
+
+CABLE = _product("HDMI cable", offers=_offer(9))
+
+
+@pytest.mark.parametrize(
+    ("data", "price"),
+    [
+        (_product(offers=[_offer(500, "New"), _offer(300, "Used"), _offer(350, "Refurbished")]), 500),
+        (_product(offers=[_offer(500, "New", "OutOfStock"), _offer(300, "Used")]), 500),
+        (_product(offers=[_offer(300, "Used"), _offer(280, "Used")]), 280),  # a page that only sells used ones
+        (_product(offers={"@type": "AggregateOffer", "lowPrice": 300, "offers": [_offer(500, "New"), _offer(300, "Used")]}), 500),
+        ({"@graph": [CABLE, _product(offers=_offer(500))]}, 500),
+        (_product(isRelatedTo=[CABLE], offers=_offer(500)), 500),
+        ({"@graph": [CABLE, _product("Something else", url="https://shop.example/p/1", offers=_offer(500))]}, 500),
+        ({"@type": "ItemList", "itemListElement": [{"@type": "ListItem", "item": CABLE}]}, 9),  # nothing better on the page
+        (_product(offers={"@type": "Offer", "priceSpecification": [{"price": 500, "priceType": "https://schema.org/ListPrice"}, {"price": 399}]}), 399),
+        (_product(offers={"@type": "Offer", "priceSpecification": [{"price": 450}, {"price": 399, "priceType": "https://schema.org/SalePrice"}]}), 399),
+        ({"@type": "ProductGroup", "name": "OLED TV", "hasVariant": [_product(offers=_offer(700)), _product(offers=_offer(500))]}, 500),
+    ],
+)
+def test_jsonld_takes_the_right_price(data: dict, price: float) -> None:
+    assert extract_offer(_data(data), "https://shop.example/p/1").price == price
+
+
+def test_related_product_does_not_stand_in_for_the_page() -> None:
+    data = {"@graph": [_product(), CABLE]}
+    assert extract_offer(_data(data), "https://shop.example/p/1").price is None
+    found = extract_offer(_data(data, head='<meta property="product:price:amount" content="500">'), "https://shop.example/p/1")
+    assert (found.price, found.method, found.title) == (500.0, "meta", "OLED TV 55")
+
+
+@pytest.mark.parametrize(
+    ("title", "price"),
+    [
+        ("$5 off $50 purchase", None), ("$20 off orders over $100", None), ("Buy 1 get $10 GC: TV $499", 499.0), ("$100 off TV: $1,299.99", 1299.99),
+        ("TV was $599 now $499", 499.0), ("TV $499 + $25 gift card", 499.0), ("Headphones 30% off $49.99", 49.99),
+    ],
+)
+def test_price_in_a_deal_title(title: str, price: float | None) -> None:
+    assert first_dollar_price(title) == price
+
+
 def test_meta_tags_and_itemprop() -> None:
     head = '<meta property="og:title" content="Rain boots"><meta property="product:price:amount" content="34.95"><meta property="product:price:currency" content="usd"><meta property="og:availability" content="instock">'
     found = extract_offer(_page(head), "https://kids.example/boots")
@@ -273,6 +350,9 @@ def test_retailer_selectors() -> None:
     assert (found.price, found.method, found.in_stock) == (279.0, "retailer", True)
     depot = _page(body='<div class="price-format__main-price"><span>$</span><span>249</span><span>97</span></div>')
     assert extract_offer(depot, "https://www.homedepot.com/p/123").price == 249.97
+    for whole in ("1,299", "1299"):
+        depot = _page(body=f'<div class="price-format__main-price"><span>$</span><span>{whole}</span><span>.</span><span>00</span></div>')
+        assert extract_offer(depot, "https://www.homedepot.com/p/123").price == 1299.0
     menards = _page(body='<span id="itemFinalPrice" data-final-price="12.99">see cart</span>')
     assert extract_offer(menards, "https://www.menards.com/main/p-1.htm").price == 12.99
 
@@ -372,7 +452,7 @@ def test_query_helpers() -> None:
     assert query_tokens("The 4K Monitor for gaming") == ["4k", "monitor", "gaming"]
     assert matches_query("Two 4K monitors on sale", ["4k", "monitor"])
     assert not matches_query("1440p monitor", ["4k", "monitor"])
-    assert first_dollar_price("Was $1,099 now $899.5") == 1099.0
+    assert first_dollar_price("Was $1,099 now $899.5") == 899.5
     assert "q=4k+monitor" in slickdeals_url("4k monitor") and "rss=1" in slickdeals_url("x")
     assert reddit_url("4k monitor").startswith("https://www.reddit.com/r/buildapcsales+deals/search.json?q=4k+monitor")
 

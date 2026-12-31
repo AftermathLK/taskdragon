@@ -839,14 +839,43 @@ class MaintenanceManager:
         return await self._part(part["id"])
 
     async def adjust_stock(self, part_id: str, delta: float, actor: Actor = SYSTEM) -> dict[str, Any]:
+        return (await self.change_stock(part_id, delta, actor))[0]
+
+    async def change_stock(self, part_id: str, delta: float, actor: Actor = SYSTEM) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Adjust the stock; also returns what ``return_stock`` needs to take a new restock item back."""
         part = await self._part(part_id)
         stock = max(0.0, float(part["current_stock"] or 0) + float(delta))
         part = await self.db.update_row(MPARTS, part_id, {"current_stock": stock})
         assert part is not None
-        if delta < 0:
-            await self._check_restock(part, actor)
+        restock = await self._check_restock(part, actor) if delta < 0 else None
         self.planner.notify([part["plan_id"]])
-        return part
+        return part, restock
+
+    async def return_stock(self, part_id: str, used: float, restock: Mapping[str, Any] | None) -> None:
+        """Undo a use: give the amount back (whatever happened to the stock since) and drop the restock item it caused."""
+        part = await self.db.row(MPARTS, part_id)
+        if part is None:
+            return
+        changes: dict[str, Any] = {"current_stock": max(0.0, float(part["current_stock"] or 0) + used)}
+        if restock and part.get("pending_ref") == restock["uid"] and await self._undo_restock(restock):
+            changes["pending_ref"] = restock["pending_before"]
+        await self.db.update_row(MPARTS, part_id, changes)
+
+    async def _undo_restock(self, restock: Mapping[str, Any]) -> bool:
+        """Take the item off the list again, unless somebody bought it or changed the amount."""
+        task = await self.db.get_task(restock["uid"])
+        if task is None:
+            return True
+        if task["status"] == STATUS_COMPLETED or task["quantity"] != restock["quantity"]:
+            return False
+        previous = restock["previous"]
+        if previous is None:
+            await self.planner.delete_tasks([task["uid"]])
+        else:  # it was on the list before: put back the amount, or that it had been bought
+            keys = ("status", "completed_at", "completed_by", "quantity", "category", "summary")
+            await self.db.update_task(task["uid"], {key: previous[key] for key in keys})
+            self.planner.notify([task["plan_id"]])
+        return True
 
     async def delete_part(self, part_id: str) -> dict[str, Any]:
         part = await self._part(part_id)
@@ -868,24 +897,26 @@ class MaintenanceManager:
         self.planner.notify([part["plan_id"]])
         return {"restored": [part["id"]]}
 
-    async def _check_restock(self, part: Mapping[str, Any], actor: Actor) -> None:
-        """Low stock: put the part on the shopping list (or create a "Buy …" task), once."""
+    async def _check_restock(self, part: Mapping[str, Any], actor: Actor) -> dict[str, Any] | None:
+        """Low stock: put the part on the shopping list (or create a "Buy …" task), once. Returns what undoing it needs."""
         if part["restock_action"] == RESTOCK_NONE or float(part["current_stock"] or 0) > float(part["reorder_threshold"] or 0):
-            return
+            return None
         if part.get("pending_ref"):
             pending = await self.db.get_task(part["pending_ref"])
             if pending is not None and pending["status"] != STATUS_COMPLETED:
-                return
+                return None
         plan = await self.db.get_plan(part["plan_id"])
         settings = self._settings(plan or {})
         quantity = float(part["restock_quantity"] or 1)
         ref = f"part:{part['id']}"
+        listed: dict[str, dict[str, Any]] = {}
         try:
             if part["restock_action"] == RESTOCK_SHOPPING:
                 target = await self.db.get_plan(settings["shopping_plan_id"]) if settings["shopping_plan_id"] else None
                 target = target or await self.planner.hardware_plan()
                 if target is None:
-                    return
+                    return None
+                listed = {t["uid"]: t for t in await self.db.list_tasks(target["id"], top_level_only=True)}
                 result = await self.planner.add_shopping_item(
                     target["id"], part["part_name"], actor, quantity=m.fmt_number(quantity, 2), source=SOURCE_MAINT_PART, source_ref=ref
                 )
@@ -894,7 +925,7 @@ class MaintenanceManager:
                 target = await self.db.get_plan(settings["chore_plan_id"]) if settings["chore_plan_id"] else None
                 target = target or await self.planner.chores_plan()
                 if target is None:
-                    return
+                    return None
                 created = await self.planner.save_task(
                     {
                         "plan_id": target["id"],
@@ -909,11 +940,12 @@ class MaintenanceManager:
                     actor,
                 )
             else:
-                return
+                return None
         except PlannerError as err:
             _LOGGER.warning("Could not create a restock item for %s: %s", part["part_name"], err.message)
-            return
+            return None
         await self.db.update_row(MPARTS, part["id"], {"pending_ref": created["uid"]})
+        return {"uid": created["uid"], "quantity": created.get("quantity"), "previous": listed.get(created["uid"]), "pending_before": part.get("pending_ref")}
 
     async def _on_planner_task_completed(self, task: Mapping[str, Any], actor: Actor) -> None:
         """A restock shopping item or "Buy …" task was checked off: add the stock back."""
@@ -1136,7 +1168,7 @@ class MaintenanceManager:
         interval = round((moment - previous_done).total_seconds() / 86400, 2) if previous_done and moment > previous_done else None
 
         consumed: list[dict[str, Any]] = []
-        stocks_before: dict[str, float] = {}
+        used: dict[str, float] = {}  # what really left the shelf; stock never goes below zero
         parts_cost = 0.0
         usage = parts if parts is not None else [{"part_id": p["part_id"], "quantity": p["quantity"]} for p in await self.db.task_parts([task_id])]
         for entry in usage:
@@ -1144,8 +1176,10 @@ class MaintenanceManager:
             quantity = float(_number(entry.get("quantity"), minimum=0, maximum=100000, name="Quantity") or 0)
             if part is None or part["plan_id"] != task["plan_id"] or quantity <= 0:
                 continue
-            stocks_before[part["id"]] = float(part["current_stock"] or 0)
-            await self.db.update_row(MPARTS, part["id"], {"current_stock": max(0.0, stocks_before[part["id"]] - quantity)})
+            before = float(part["current_stock"] or 0)
+            left = max(0.0, before - quantity)
+            used[part["id"]] = used.get(part["id"], 0.0) + before - left
+            await self.db.update_row(MPARTS, part["id"], {"current_stock": left})
             line_cost = quantity * float(part["unit_cost"] or 0)
             parts_cost += line_cost
             consumed.append({"part_id": part["id"], "part_name": part["part_name"], "quantity": quantity, "cost": round(line_cost, 2)})
@@ -1208,10 +1242,11 @@ class MaintenanceManager:
             "last_status": MAINT_OK,
         }
         await self.db.update_row(MTASKS, task_id, changes)
-        for part_id in stocks_before:
+        restocks: dict[str, dict[str, Any] | None] = {}
+        for part_id in used:
             part = await self.db.row(MPARTS, part_id)
             if part is not None:
-                await self._check_restock(part, actor)
+                restocks[part_id] = await self._check_restock(part, actor)
         plan = await self.db.get_plan(task["plan_id"])
         payload = {"uid": task_id, "name": task["name"], "object": obj["name"], "code": _code(obj, task, number), "method": method, "person": person, "user_name": actor.user_name, "next_due": changes["next_due"], "plan_id": task["plan_id"]}
         self.planner.fire(EVENT_MAINT_COMPLETED, self.planner.event_payload(plan, payload, "name", "object"))
@@ -1229,7 +1264,7 @@ class MaintenanceManager:
                     _LOGGER.warning("On-complete action for %s failed: %s", _code(obj, task), err)
         self.planner.notify([task["plan_id"]])
         updated = await self._task(task_id)
-        undo = {"task": task, "stocks": stocks_before, "event_id": event["id"], "trigger_state": states_before, "salt_observation": salt_obs, "pending": None}
+        undo = {"task": task, "used": used, "restocks": restocks, "event_id": event["id"], "trigger_state": states_before, "salt_observation": salt_obs, "pending": None}
         return {"event": self.event_view(event, {obj["id"]: obj}, {task_id: updated}), "task_id": task_id, "next_due": changes["next_due"], "undo": undo}
 
     async def _undo_completion(self, payload: Mapping[str, Any], actor: Actor) -> dict[str, Any]:
@@ -1243,9 +1278,8 @@ class MaintenanceManager:
             {k: task[k] for k in ("last_done", "next_due", "event_seq", "assigned_to", "last_status")} | {"trigger_state": payload["trigger_state"]},
         )
         self._trigger_state[task["id"]] = dict(payload["trigger_state"])
-        for part_id, stock in payload["stocks"].items():
-            if await self.db.row(MPARTS, part_id) is not None:
-                await self.db.update_row(MPARTS, part_id, {"current_stock": stock})
+        for part_id, amount in payload["used"].items():
+            await self.return_stock(part_id, amount, payload["restocks"].get(part_id))
         await self.db.delete_row(MEVENTS, payload["event_id"])
         if payload.get("salt_observation"):
             await self.db.delete_row(SALTOBS, payload["salt_observation"])
