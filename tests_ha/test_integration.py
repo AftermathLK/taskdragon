@@ -16,7 +16,7 @@ from homeassistant.setup import async_setup_component
 import custom_components.taskdragon as integration
 from custom_components.taskdragon.const import DOMAIN
 from custom_components.taskdragon.database import TaskDragonDB
-from custom_components.taskdragon.mealie_client import MealieAuthError
+from custom_components.taskdragon.mealie_client import MealieAuthError, MealieError
 from custom_components.taskdragon.migration import LEGACY_PANEL_URL_PATH
 
 OPTIONS = {
@@ -174,6 +174,37 @@ async def test_options_flow_round_trip(hass: HomeAssistant, entry: MockConfigEnt
     await hass.async_block_till_done()
     assert entry.options["people"] == [{"entity_id": "person.alex", "calendar": None, "keywords": "Work"}]
     assert entry.options["leftover_days"] == 4
+
+
+async def _walk_options(hass: HomeAssistant, entry: MockConfigEntry, *steps: dict) -> dict:
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    for step in steps:
+        result = await hass.config_entries.options.async_configure(result["flow_id"], step)
+    return result
+
+
+async def test_settings_can_be_saved_while_mealie_is_offline(hass: HomeAssistant, people) -> None:
+    stored = {"mealie_url": "http://mealie.local:9000", "mealie_api_token": "s3cret", "mealie_verify_ssl": True}
+    entry = MockConfigEntry(domain=DOMAIN, version=1, minor_version=2, data=stored, options={"people": []})
+    entry.add_to_hass(hass)
+    with (
+        patch("custom_components.taskdragon.config_flow.async_get_clientsession"),
+        patch("custom_components.taskdragon.config_flow.MealieClient.async_get_self", side_effect=MealieError("offline")),
+    ):
+        result = await _walk_options(hass, entry, {"household": []}, {"mealie_url": "http://mealie.local:9000/"}, {"leftover_days": 4})
+        assert result["type"] is FlowResultType.CREATE_ENTRY and entry.options["leftover_days"] == 4 and dict(entry.data) == stored
+        # A new address or token is still checked before it replaces a working one.
+        for change in ({"mealie_url": "http://other.local:9000", "mealie_api_token": "s3cret"}, {"mealie_url": stored["mealie_url"], "mealie_api_token": "new"}):
+            result = await _walk_options(hass, entry, {"household": []}, change)
+            assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_emptied_text_settings_stay_empty(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    # Home Assistant leaves an emptied text field out of what it sends.
+    result = await _walk_options(hass, entry, {"household": ["person.alex"]}, {}, {}, {"leftover_days": 4})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.options["people"][0]["keywords"] == "" and entry.options["prep_rules"] == ""
 
 
 # ----------------------------------------------------------------------

@@ -84,6 +84,7 @@ from .const import (
     SOURCE_LEFTOVER,
     SOURCE_MANUAL,
     SOURCE_MEALIE_COOK,
+    SOURCE_MEALIE_PREP,
     SOURCE_PANTRY,
     STATUS_BLOCKED,
     STATUS_COMPLETED,
@@ -161,6 +162,8 @@ DEFAULT_PLANS: tuple[dict[str, Any], ...] = (
     {"name": "Pantry & Spices", "archetype": ARCHETYPE_PANTRY, "icon": "mdi:shaker-outline", "settings": {}},
 )
 
+GENERATED_FIELDS = "generated"  # in a generated task's ``extra``: what the last refresh put there
+DISMISSED_META = "generated_dismissed"
 _TEXT_FIELDS = ("summary", "description", "category", "quantity", "link_url", "source_ref")
 _TEXT_LIMITS = {"summary": MAX_SUMMARY, "description": MAX_TEXT, "category": MAX_NAME, "quantity": MAX_NAME, "link_url": 2048, "source_ref": 400}
 _SETTINGS_TEXT = ("default_category", "shopping_plan_id", "chore_plan_id", "mealie_list_id")
@@ -205,6 +208,9 @@ class Planner:
         self._weather_entity = weather_entity
         self._clock = clock or utc_now
         self.on_cook_completed: Callable[[dict[str, Any]], Any] | None = None
+        self.on_cook_reopened: Callable[[dict[str, Any]], Any] | None = None
+        self._dismissed_lock = asyncio.Lock()
+        self._generated_lock = asyncio.Lock()
         # Undo payloads stay server-side; clients only ever hold an opaque token.
         self._undo: dict[str, dict[str, Any]] = {}
         # Extension points used by the maintenance subsystem.
@@ -1458,15 +1464,18 @@ class Planner:
         self._notify([task["plan_id"]])
         return await self._require_task(uid)
 
-    async def delete_tasks(self, uids: Sequence[str]) -> dict[str, Any]:
+    async def delete_tasks(self, uids: Sequence[str], *, by_hand: bool = True) -> dict[str, Any]:
         tasks = await self.db.get_tasks(list(uids))
         snapshot = await self.db.delete_tasks([task["uid"] for task in tasks])
+        if by_hand:
+            await self._change_dismissed(add=_generated_refs(tasks))
         await self._resolve_blocking()
         self._notify(task["plan_id"] for task in tasks)
         return snapshot
 
     async def restore(self, snapshot: Mapping[str, Any]) -> list[str]:
         restored = await self.db.restore_snapshot(dict(snapshot))
+        await self._change_dismissed(remove=_generated_refs(snapshot.get("tasks") or []))
         await self._resolve_blocking()
         self._notify(task.get("plan_id") for task in snapshot.get("tasks") or [])
         return restored
@@ -1732,6 +1741,10 @@ class Planner:
             if log_to_delete:
                 await self.db.tx_delete_log(int(log_to_delete))
         acquired_plans = await self.db.set_bom_acquired_for_task(task["uid"], False)
+        if task["source"] == SOURCE_MEALIE_COOK and self.on_cook_reopened is not None:
+            result = self.on_cook_reopened(task)
+            if hasattr(result, "__await__"):
+                await result
         await self._resolve_blocking()
         self._notify({task["plan_id"], *acquired_plans})
         return {"task": await self._require_task(task["uid"]), "unblocked": [], "next_due": changes.get("due_date")}
@@ -2355,22 +2368,72 @@ class Planner:
     # Generated tasks (Mealie prep, cook, leftovers)
     # ------------------------------------------------------------------
     async def upsert_generated_task(self, source: str, source_ref: str, fields: Mapping[str, Any]) -> dict[str, Any] | None:
-        """Create or refresh a generated task; completed ones are left alone."""
+        # One at a time: a dinner ticked off just as the evening check runs would otherwise get two leftover reminders.
+        async with self._generated_lock:
+            return await self._upsert_generated(source, source_ref, fields)
+
+    async def _upsert_generated(self, source: str, source_ref: str, fields: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Create or refresh a generated task; completed ones are left alone.
+
+        What was generated is remembered in ``extra``, so a refresh changes only what nobody edited.
+        One that was deleted by hand stays away.
+        """
         existing = await self.db.find_task_by_source(source, source_ref)
+        generated = self._normalize(fields, None)
+        for key in ("status", "plan_id", "source", "extra"):
+            generated.pop(key, None)
         if existing is not None:
             if existing["status"] == STATUS_COMPLETED:
                 return existing
-            plan = await self.db.get_plan(existing["plan_id"])
-            normalized = self._normalize(fields, plan)
-            normalized.pop("status", None)
-            changes = {k: v for k, v in normalized.items() if existing.get(k) != v and k != "plan_id"}
+            extra = dict(existing.get("extra") or {})
+            changes = self._refresh_generated(existing, extra.get(GENERATED_FIELDS), generated)
+            if extra.get(GENERATED_FIELDS) != generated:
+                changes["extra"] = {**extra, GENERATED_FIELDS: generated}
             if changes:
                 await self.db.update_task(existing["uid"], changes)
                 self._notify([existing["plan_id"]])
             return await self.db.get_task(existing["uid"])
-        if not fields.get("plan_id"):
+        if not fields.get("plan_id") or f"{source}|{source_ref}" in await self.db.get_meta(DISMISSED_META, []):
             return None
-        return await self._create_task({**fields, "source": source, "source_ref": source_ref}, SYSTEM)
+        return await self._create_task({**fields, "source": source, "source_ref": source_ref, "extra": {GENERATED_FIELDS: generated}}, SYSTEM)
+
+    def _refresh_generated(self, task: Mapping[str, Any], before: Mapping[str, Any] | None, now: Mapping[str, Any]) -> dict[str, Any]:
+        """The changes a refresh makes to a generated task, given what the last one put there (``None``: from an older version)."""
+        if before is None:
+            return {key: value for key, value in now.items() if task.get(key) != value}
+        due_keys = ("due_date", "due_datetime")
+        moved = any(task.get(key) != before.get(key) for key in due_keys)
+        changes = {
+            key: value
+            for key, value in now.items()
+            if task.get(key) != value and task.get(key) == before.get(key) and not (moved and key in (*due_keys, "time_of_day_bucket"))
+        }
+        was, new = parse_datetime(before.get("due_datetime"), self.tz), parse_datetime(now.get("due_datetime"), self.tz)
+        if moved and was and new and was != new:
+            # Moved by hand, and then the meal moved: keep the distance between them.
+            if task.get("due_datetime"):
+                mine = parse_datetime(task["due_datetime"], self.tz)
+                changes |= self._normalize({"due_datetime": (mine + (new - was)).isoformat()}, None) if mine else {}
+            elif mine_date := parse_date(task.get("due_date")):
+                days = new.astimezone(self.tz).date() - was.astimezone(self.tz).date()
+                changes["due_date"] = (mine_date + days).isoformat()
+        return changes
+
+    async def _change_dismissed(self, *, add: Iterable[str] = (), remove: Iterable[str] = ()) -> None:
+        """Remember generated tasks somebody deleted, until they are brought back with Undo."""
+        add, remove = list(add), set(remove)
+        if not add and not remove:
+            return
+        async with self._dismissed_lock:
+            known = await self.db.get_meta(DISMISSED_META, [])
+            kept = [ref for ref in dict.fromkeys([*known, *add]) if ref not in remove]
+            if kept != known:
+                await self.db.set_meta(DISMISSED_META, kept[-500:])
+
+    async def forget_dismissed(self, keep: Callable[[str], bool]) -> None:
+        """Drop deleted prep and cook tasks whose meal is over or gone."""
+        known = await self.db.get_meta(DISMISSED_META, [])
+        await self._change_dismissed(remove=[entry for entry in known if not keep(entry.split("|", 1)[1])])
 
     async def remove_generated_tasks(self, source: str, keep: Callable[[str], bool]) -> int:
         """Delete open generated tasks whose origin no longer exists (e.g. a meal was removed)."""
@@ -2380,7 +2443,7 @@ class Planner:
             if task["status"] != STATUS_COMPLETED and not keep(str(task["source_ref"] or ""))
         ]
         if stale:
-            await self.delete_tasks(stale)
+            await self.delete_tasks(stale, by_hand=False)
         return len(stale)
 
     async def expire_leftovers(self) -> int:
@@ -2489,6 +2552,11 @@ def _clean_color(value: Any) -> str | None:
     if not _COLOR_RE.match(color):
         raise PlannerError("invalid", "Colors look like #3f51b5")
     return color
+
+
+def _generated_refs(tasks: Iterable[Mapping[str, Any]]) -> list[str]:
+    """How deleted prep and cook tasks are remembered."""
+    return [f"{t['source']}|{t['source_ref']}" for t in tasks if t.get("source") in (SOURCE_MEALIE_PREP, SOURCE_MEALIE_COOK) and t.get("source_ref")]
 
 
 def _safe_link(value: str) -> str:

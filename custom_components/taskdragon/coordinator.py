@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import date, datetime, time, timedelta
@@ -126,7 +125,7 @@ from .const import (
 from .database import TaskDragonDB
 from .hoard import HoardManager, SecretBox, alert_message
 from .household_stats import household_snapshot
-from .kitchen import build_prep_steps, ingredient_lines, leftover_summary, parse_configured_rules
+from .kitchen import build_prep_steps, ingredient_lines, leftover_summary, parse_configured_rules, recipe_minutes
 from .maintenance_runtime import MaintenanceRuntime
 from .mealie_client import InvalidMealieUrl, MealieAuthError, MealieClient, MealieError, item_hash, item_text
 from .openfoodfacts import OpenFoodFactsClient
@@ -197,6 +196,7 @@ class TaskDragonCoordinator:
             clock=dt_util.utcnow,
         )
         self.planner.on_cook_completed = self._on_cook_completed
+        self.planner.on_cook_reopened = self._on_cook_reopened
         self.planner.reminder_allowed = self.reminder_target_allowed
         self.maintenance = MaintenanceRuntime(hass, self)
         self.mealie: MealieClient | None = None
@@ -1278,7 +1278,8 @@ class TaskDragonCoordinator:
         assert self.mealie is not None
         today = self.planner.today()
         lookahead = int(self.options.get(CONF_MEALIE_LOOKAHEAD_DAYS, DEFAULT_MEALIE_LOOKAHEAD_DAYS))
-        entries = await self.mealie.async_get_mealplans(today - timedelta(days=1), today + timedelta(days=lookahead))
+        window_start = today - timedelta(days=1)
+        entries = await self.mealie.async_get_mealplans(window_start, today + timedelta(days=lookahead))
         prep_plan = await self.planner.chores_plan()
         configured = parse_configured_rules(self.options.get(CONF_PREP_RULES, DEFAULT_PREP_RULES))
         meal_times = {
@@ -1292,8 +1293,14 @@ class TaskDragonCoordinator:
         keep_prep: set[str] = set()
         keep_cook: set[str] = set()
         future_ids: set[str] = set()
+        unread_ids: set[str] = set()
         meals: list[dict[str, Any]] = []
-        recipes: dict[str, dict[str, Any]] = {}
+        recipes: dict[str, dict[str, Any] | None] = {}
+        made = {
+            str(t["source_ref"] or "").split(":", 1)[0]
+            for source in (SOURCE_MEALIE_PREP, SOURCE_MEALIE_COOK)
+            for t in await self.db.list_tasks(source=source)
+        }
 
         for entry in entries:
             entry_id = str(entry.get("id") or "")
@@ -1302,9 +1309,9 @@ class TaskDragonCoordinator:
                 continue
             stub = entry.get("recipe") if isinstance(entry.get("recipe"), dict) else {}
             slug = stub.get("slug")
-            name = stub.get("name") or entry.get("title") or ""
+            name = stub.get("name") or ""
             if not name:
-                continue
+                continue  # a note on the meal plan ("Eating out"): nothing to cook, no leftovers
             entry_type = str(entry.get("entryType") or "dinner").lower()
             meal_at = datetime.combine(meal_day, meal_times.get(entry_type, meal_times["dinner"]), self.tz)
             fetched_ids.add(entry_id)
@@ -1321,7 +1328,10 @@ class TaskDragonCoordinator:
                         recipes[slug] = await self.mealie.async_get_recipe(slug)
                     except MealieError as err:
                         _LOGGER.warning("Could not load Mealie recipe %s: %s", slug, err)
-                        recipes[slug] = stub
+                        recipes[slug] = None
+                if recipes[slug] is None and entry_id in made:
+                    unread_ids.add(entry_id)  # its tasks stay as they are until the recipe can be read again
+                    continue
                 recipe = recipes[slug] or stub
             recipe = {**recipe, "name": recipe.get("name") or name}
             link = self.recipe_url(slug)
@@ -1345,7 +1355,7 @@ class TaskDragonCoordinator:
                 )
             if create_cook and entry_type in ("dinner", "lunch", "breakfast"):
                 keep_cook.add(entry_id)
-                total_minutes = _recipe_minutes(recipe)
+                total_minutes = recipe_minutes(recipe.get("totalTime")) or recipe_minutes(recipe.get("performTime"))
                 start = meal_at - timedelta(minutes=total_minutes) if total_minutes else meal_at - timedelta(minutes=45)
                 await self.planner.upsert_generated_task(
                     SOURCE_MEALIE_COOK,
@@ -1364,13 +1374,19 @@ class TaskDragonCoordinator:
         # Drop open generated tasks for meals that were removed or rescheduled away.
         await self.planner.remove_generated_tasks(
             SOURCE_MEALIE_PREP,
-            lambda ref: ref in keep_prep or (ref.split(":", 1)[0] in fetched_ids and ref.split(":", 1)[0] not in future_ids),
+            lambda ref: ref in keep_prep or ref.split(":", 1)[0] in unread_ids or (ref.split(":", 1)[0] in fetched_ids - future_ids),
         )
         await self.planner.remove_generated_tasks(
-            SOURCE_MEALIE_COOK, lambda ref: ref in keep_cook or (ref in fetched_ids and ref not in future_ids)
+            SOURCE_MEALIE_COOK, lambda ref: ref in keep_cook or ref in unread_ids or ref in fetched_ids - future_ids
         )
+        await self.planner.forget_dismissed(lambda ref: ref.split(":", 1)[0] in fetched_ids)
 
-        stored = {meal["id"]: meal for meal in await self.db.get_meta("mealie_meals", [])}
+        # A meal that is gone from Mealie isn't cooked, so it leaves no leftovers either.
+        stored = {
+            meal["id"]: meal
+            for meal in await self.db.get_meta("mealie_meals", [])
+            if meal["date"] < window_start.isoformat() or meal["id"] in fetched_ids
+        }
         cutoff = (today - timedelta(days=3)).isoformat()
         for meal in meals:
             stored[meal["id"]] = meal
@@ -1432,6 +1448,8 @@ class TaskDragonCoordinator:
             return
         meal_id = str(task.get("source_ref") or "")
         meals = {meal["id"]: meal for meal in await self.db.get_meta("mealie_meals", [])}
+        if (meals.get(meal_id) or {}).get("entry_type") == "breakfast":
+            return
         meal = meals.get(meal_id) or {
             "id": meal_id,
             "name": str(task["summary"]).removeprefix("Cook ").strip(),
@@ -1443,6 +1461,14 @@ class TaskDragonCoordinator:
         if meal_id not in done:
             done.append(meal_id)
             await self.db.set_meta("leftovers_done", done[-100:])
+
+    async def _on_cook_reopened(self, task: dict[str, Any]) -> None:
+        """The cook task was ticked by mistake: take its leftover reminder back, and look again that evening."""
+        meal_id = str(task.get("source_ref") or "")
+        await self.planner.remove_generated_tasks(SOURCE_LEFTOVER, lambda ref: ref != f"leftover:{meal_id}")
+        done = list(await self.db.get_meta("leftovers_done", []))
+        if meal_id in done:
+            await self.db.set_meta("leftovers_done", [item for item in done if item != meal_id])
 
 
 def _local_text(task: dict[str, Any]) -> str:
@@ -1466,19 +1492,3 @@ def _label_category(label: dict[str, Any] | None) -> str | None:
         if aisle.lower() == name or aisle.split("/")[0].lower() == name:
             return aisle
     return None
-
-
-def _recipe_minutes(recipe: dict[str, Any]) -> int | None:
-    """Parse Mealie's free-text total time ("1 hour 30 minutes", "PT1H30M", "45 min")."""
-    raw = str(recipe.get("totalTime") or recipe.get("performTime") or "").strip().lower()
-    if not raw:
-        return None
-    iso = re.fullmatch(r"p(?:t)?(?:(\d+)h)?(?:(\d+)m)?", raw)
-    if iso and (iso.group(1) or iso.group(2)):
-        return int(iso.group(1) or 0) * 60 + int(iso.group(2) or 0)
-    hours = re.search(r"(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\b", raw)
-    minutes = re.search(r"(\d+)\s*(?:m|min|mins|minute|minutes)\b", raw)
-    total = (float(hours.group(1)) * 60 if hours else 0) + (int(minutes.group(1)) if minutes else 0)
-    if not total and raw.isdigit():
-        total = int(raw)
-    return int(total) or None

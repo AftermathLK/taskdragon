@@ -75,6 +75,11 @@ def _optional(key: str, current: dict[str, Any]) -> vol.Optional:
     return vol.Optional(key, description={"suggested_value": value} if value not in (None, "") else None)
 
 
+def _clearable(key: str, value: str) -> vol.Optional:
+    """A text field that can be emptied. Home Assistant leaves an emptied field out, and a default would bring the old text back."""
+    return vol.Optional(key, description={"suggested_value": value})
+
+
 def household_schema(current: dict[str, Any]) -> vol.Schema:
     people = [p[CONF_PERSON_ENTITY] for p in current.get(CONF_PEOPLE) or [] if p.get(CONF_PERSON_ENTITY)]
     return vol.Schema(
@@ -96,9 +101,7 @@ def shift_schema(current_person: dict[str, Any]) -> vol.Schema:
             _optional(CONF_WORK_CALENDAR, current_person): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="calendar")
             ),
-            vol.Optional(
-                CONF_SHIFT_KEYWORDS, default=current_person.get(CONF_SHIFT_KEYWORDS, DEFAULT_SHIFT_KEYWORDS)
-            ): selector.TextSelector(),
+            _clearable(CONF_SHIFT_KEYWORDS, current_person.get(CONF_SHIFT_KEYWORDS, DEFAULT_SHIFT_KEYWORDS)): selector.TextSelector(),
         }
     )
 
@@ -144,7 +147,7 @@ def schedule_schema(current: dict[str, Any]) -> vol.Schema:
             vol.Optional(CONF_LEFTOVER_DAYS, default=default(CONF_LEFTOVER_DAYS, DEFAULT_LEFTOVER_DAYS)): selector.NumberSelector(
                 selector.NumberSelectorConfig(min=1, max=10, step=1, mode=selector.NumberSelectorMode.BOX)
             ),
-            vol.Optional(CONF_PREP_RULES, default=default(CONF_PREP_RULES, DEFAULT_PREP_RULES)): selector.TextSelector(
+            _clearable(CONF_PREP_RULES, default(CONF_PREP_RULES, DEFAULT_PREP_RULES)): selector.TextSelector(
                 selector.TextSelectorConfig(multiline=True)
             ),
             vol.Optional(CONF_SHOW_PANEL, default=default(CONF_SHOW_PANEL, True)): selector.BooleanSelector(),
@@ -239,7 +242,8 @@ class _TaskDragonSteps:
                     errors = {CONF_MEALIE_URL: "invalid_url"}
             if url and not token and url == self._data.get(CONF_MEALIE_URL):
                 token = self._data.get(CONF_MEALIE_TOKEN) or ""  # empty field keeps the stored token
-            if url and not errors:
+            unchanged = {CONF_MEALIE_URL: url, CONF_MEALIE_TOKEN: token, CONF_MEALIE_VERIFY_SSL: verify} == self._data
+            if url and not errors and not unchanged:  # the other settings can be saved while Mealie is offline
                 errors = await validate_mealie(self.hass, url, token, verify)
             if not errors:
                 self._data = (
@@ -265,7 +269,7 @@ class _TaskDragonSteps:
             for key in (CONF_ROLLOVER_HOUR, CONF_LEFTOVER_DAYS):
                 if key in user_input:
                     user_input[key] = int(user_input[key])
-            self._options.update(user_input)
+            self._options.update({CONF_PREP_RULES: "", **user_input})
             return self._finish()
         return self.async_show_form(step_id="schedule", data_schema=schedule_schema(self._options))  # type: ignore[attr-defined]
 

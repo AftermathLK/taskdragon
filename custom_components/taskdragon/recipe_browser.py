@@ -240,6 +240,8 @@ class RecipeBrowser:
             wanted = {int(i) for i in indices}
             chosen = [row for row in rows if row["index"] in wanted]
         chosen_ids = {row["index"] for row in chosen}
+        # The meal plan first: if Mealie refuses, nothing is on the list yet and trying again doesn't double it.
+        meal = await self._plan(preview["recipe"], day, entry_type) if day else None
         added, merged = [], 0
         for row in chosen:
             result = await self.planner.add_shopping_item(plan["id"], row["text"], actor, source=SOURCE_MEALIE_RECIPE, source_ref=preview["recipe"]["slug"])
@@ -250,7 +252,8 @@ class RecipeBrowser:
             for row in rows
             if row["index"] not in chosen_ids
         ]
-        meal = await self._plan(preview["recipe"], day, entry_type) if day else None
+        if meal is not None and self._on_mealplan_changed is not None:
+            self._on_mealplan_changed()
         return {
             "recipe": preview["recipe"]["name"],
             "plan_id": plan["id"],
@@ -270,8 +273,6 @@ class RecipeBrowser:
             raise PlannerError("invalid", "Mealie did not return this recipe's id")
         meal_day = self._meal_day(day)
         await self._client().async_create_mealplan(meal_day, str(recipe["id"]), entry_type)
-        if self._on_mealplan_changed is not None:
-            self._on_mealplan_changed()
         return {"date": meal_day.isoformat(), "entry_type": entry_type, "recipe": recipe.get("name")}
 
     async def plan_meal(
@@ -291,4 +292,6 @@ class RecipeBrowser:
             return await self.add_to_groceries(slug, actor, plan_id=plan_id, skip_seasonings=skip_seasonings, day=day, entry_type=entry_type)
         recipe = await self._client().async_get_recipe(slug)
         meal = await self._plan({"id": recipe.get("id"), "name": recipe.get("name") or slug}, day, entry_type)
+        if self._on_mealplan_changed is not None:
+            self._on_mealplan_changed()
         return {"recipe": recipe.get("name") or slug, "added": [], "merged": 0, "skipped": [], "skipped_seasonings": 0, "skipped_pantry": 0, "meal_plan": meal}

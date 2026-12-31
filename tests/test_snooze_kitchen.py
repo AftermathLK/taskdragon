@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -14,6 +15,7 @@ from taskdragon.kitchen import (
     ingredient_lines,
     leftover_summary,
     parse_configured_rules,
+    recipe_minutes,
 )
 from taskdragon.mealie_client import item_hash, item_text
 from taskdragon.snooze import (
@@ -160,6 +162,51 @@ def test_find_meat_and_ingredients() -> None:
     lines = ingredient_lines(BRISKET)
     assert lines[0]["text"] == "12 lb beef brisket"
     assert lines[2]["name"] == "1/4 cup coarse black pepper"
+
+
+def _rules(*tags: str, **recipe) -> dict[str, float]:
+    return {r.key: r.hours for r in discover_rules({"name": "Tacos", "tags": [{"name": tag, "slug": re.sub(r"[^a-z0-9]+", "-", tag.lower())} for tag in tags], **recipe}, CONFIGURED)}
+
+
+def test_tags_that_describe_the_recipe_are_not_steps() -> None:
+    assert _rules("Under 30 min", "Under 1 Hour", "Keeps 3 days", "30 minutes", "Weeknight 30 min", "Total 45m", "Serves 4", "Under-1h") == {}
+    assert _rules("Thaw 36 hours", "marinate_12h", "Slow Cooker 8 hours", "Dry rub 12h", "Rest 30 minutes") == {
+        "thaw": 36.0, "marinate": 12.0, "slow-cooker": 8.0, "dry-rub": 12.0, "rest": 0.5,
+    }
+    assert _rules("score-2h") == {"score": 2.0}  # a step of your own still works in the documented shape
+
+
+def test_prep_note_only_counts_known_steps() -> None:
+    note = {"title": "Prep", "text": "Chop the onions for 5 min, then marinate for 30 minutes and rest 10 min."}
+    assert _rules(notes=[note]) == {"marinate": 0.5, "rest": 10 / 60}
+    assert _rules(notes=[{"title": "Lead time", "text": "score 2h"}]) == {"score": 2.0}
+
+
+@pytest.mark.parametrize(
+    ("name", "foods", "meat"),
+    [
+        ("Pork stew", ["pork shoulder", "chicken broth", "carrots"], "pork shoulder"),
+        ("Beef stew", ["low-sodium chicken broth", "chuck roast"], "chuck roast"),
+        ("Weeknight stew", ["chicken stock", "pork chops"], "pork chops"),
+        ("Tomato soup", ["chicken broth", "tomatoes"], None),
+        ("Pad Thai", ["fish sauce", "shrimp"], "shrimp"),
+        ("Chicken and sausage gumbo", ["sausage", "chicken thighs"], "chicken thighs"),
+    ],
+)
+def test_thaw_names_the_meat(name: str, foods: list[str], meat: str | None) -> None:
+    assert find_meat({"name": name, "recipeIngredient": [{"food": {"name": food}} for food in foods]}) == meat
+
+
+@pytest.mark.parametrize(
+    ("text", "minutes"),
+    [
+        ("1 hour 30 minutes", 90), ("1h30m", 90), ("1h 30m", 90), ("1 1/2 hours", 90), ("1½ hours", 90), ("1.5 hours", 90), ("½ hour", 30),
+        ("PT1H30M", 90), ("PT90M", 90), ("PT45M0S", 45), ("P0DT1H30M", 90), ("1:30", 90), ("45", 45), ("45 min", 45), ("an hour", 60),
+        ("half an hour", 30), ("1 hour and a half", 90), ("1-2 hours", 120), ("45-minute", 45), ("", None), (None, None), ("overnight", None), ("0", None),
+    ],
+)
+def test_recipe_minutes(text: str | None, minutes: int | None) -> None:
+    assert recipe_minutes(text) == minutes
 
 
 def test_leftover_summary() -> None:
