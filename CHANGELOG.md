@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.6.5 (2026-12-30)
+
+Fixes for nine bugs found in a review. No database changes.
+
+- **Undo works on lists synced with Mealie.** An item you deleted or cleared and then brought back with Undo was removed again by the next sync. An open item now goes back to Mealie as well.
+- **Names that start with a number stay whole.** *2% milk*, *7up*, *9V batteries* and *5 hour energy* used to lose the number, so 2% milk and 1% milk both ended up as extra Milk. Items already on a list aren't changed; add those again.
+- **Merge import keeps every maintenance record.** When an object's or task's number had been used again since the backup, the merge left it out without saying so. It now gets the next free number, and the report tells you.
+- **Snooze on a notification always brings the reminder back.** It didn't when you tapped it more than five hours after the reminder's time.
+- **Monthly on day 29, 30 or 31** uses the last day of shorter months instead of skipping them.
+- **Undo works for a wishlist item whose section is gone too.** It goes where the section's other items went, and a gift that the section kept secret stays secret.
+- **Unarchived lists get their entities back** (to-do list and calendar) right away, not only after the next restart.
+- **Moving a plain weekly task moves its repeats.** They used to jump back to the old day after the next completion. Tasks with chosen days (*every Tuesday*, *monthly on day 5*) keep them.
+- **Cookie and Cookies are one item** on a shopping list, like pie and pies.
+
 ## 1.6.4 (2026-12-10)
 
 Pantry items can have a use-by date.

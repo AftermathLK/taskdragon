@@ -401,6 +401,7 @@ class Planner:
         """Add plans introduced by newer versions to existing databases (once), and fix retired icons."""
         for old, new in RETIRED_ICONS.items():
             self._notify(await self.db.replace_plan_icon(old, new))
+        await self.db.rekey_item_history(name_key)
         if await self.db.get_meta("quick_list_seeded"):
             return
         plans = await self.db.list_plans(include_archived=True)
@@ -1146,6 +1147,9 @@ class Planner:
         occurrence = reminders.occurrence_date(merged, now.astimezone(self.tz).date())
         past = occurrence is not None and reminders.already_past(merged, now, self.tz)
         fields["reminded_for"] = occurrence.isoformat() if past else None
+        extra = merged.get("extra") or {}
+        if reminders.SNOOZED_REMINDER in extra:
+            fields["extra"] = {key: value for key, value in extra.items() if key != reminders.SNOOZED_REMINDER}
 
     async def due_reminders(self) -> list[dict[str, Any]]:
         """Tasks whose reminder should go out now, each with the ``remind_for`` date to mark it with.
@@ -1161,7 +1165,7 @@ class Planner:
             state = reminders.reminder_state(task, now, self.tz)
             if state not in (reminders.SEND, reminders.STALE):
                 continue
-            task["remind_for"] = str(reminders.occurrence_date(task, today))
+            task["remind_for"] = reminders.next_reminder(task, self.tz, today)[0].isoformat()
             if state == reminders.SEND:
                 due.append(task)
             else:
@@ -1174,6 +1178,15 @@ class Planner:
 
     async def mark_reminded(self, uid: str, remind_for: str | None) -> None:
         await self.db.update_tasks({uid: {"reminded_for": remind_for}}, touch=False)
+
+    async def snooze_reminder(self, uid: str, until: datetime, actor: Actor = SYSTEM) -> None:
+        """Snooze a task from its notification: the reminder goes out again when the task wakes."""
+        task = await self._require_task(uid)
+        already = reminders.snoozed_reminder(task, self.tz)
+        occurrence = task["reminded_for"] or (already[0] if already else reminders.occurrence_date(task, self.now().astimezone(self.tz).date()))
+        await self.snooze_until(uid, until, actor)
+        extra = {**(task.get("extra") or {}), reminders.SNOOZED_REMINDER: {"for": str(occurrence), "until": to_utc_iso(until)}}
+        await self.db.update_tasks({uid: {"reminded_for": None, "extra": extra}}, touch=False)
 
     # ------------------------------------------------------------------
     # Task CRUD
@@ -1265,8 +1278,22 @@ class Planner:
         if first:
             fields["due_date"] = first.isoformat()
             extra = dict(fields.get("extra") or (existing or {}).get("extra") or {})
-            extra.setdefault("recurrence_anchor", first.isoformat())
+            extra["recurrence_anchor"] = first.isoformat()
             fields["extra"] = extra
+
+    @staticmethod
+    def _move_anchor(fields: dict[str, Any], task: Mapping[str, Any]) -> None:
+        """Count repeats from the new date after the rule changes, or after a task without fixed days is moved.
+
+        A task that names its days ("every other Tuesday") keeps its rhythm when one occurrence is moved.
+        """
+        extra = fields.get("extra") or task.get("extra") or {}
+        due = fields.get("due_date", task["due_date"])
+        if not due or not extra.get("recurrence_anchor"):
+            return
+        rule = fields.get("recurrence_rule", task["recurrence_rule"])
+        if rule != task["recurrence_rule"] or (due != task["due_date"] and recurrence.follows_anchor(rule)):
+            fields["extra"] = {**extra, "recurrence_anchor": due}
 
     async def _update_task(self, uid: str, data: Mapping[str, Any], actor: Actor) -> dict[str, Any]:
         task = await self._require_task(uid)
@@ -1294,6 +1321,7 @@ class Planner:
             fields.setdefault("kanban_column", KANBAN_IN_PROGRESS)
         if "recurrence_mode" in fields or "recurrence_rule" in fields or "recurrence_interval_days" in fields:
             self._apply_initial_due(fields, task)
+        self._move_anchor(fields, task)
         self._check_reminder(fields, task, actor)
         if plan["archetype"] == ARCHETYPE_SHOPPING and fields.get("category") and fields["category"] != task["category"]:
             await self.db.set_history_category(plan["id"], name_key(fields.get("summary") or task["summary"]), fields["category"])

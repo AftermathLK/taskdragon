@@ -607,9 +607,7 @@ class TaskDragonCoordinator:
                 if task["status"] != STATUS_COMPLETED:
                     await self.planner.set_completed(uid, True, actor)
             else:
-                await self.planner.snooze_until(uid, dt_util.utcnow() + timedelta(minutes=SNOOZE_MINUTES), actor)
-                # Remind again once it wakes up.
-                await self.planner.mark_reminded(uid, None)
+                await self.planner.snooze_reminder(uid, dt_util.utcnow() + timedelta(minutes=SNOOZE_MINUTES), actor)
         except PlannerError as err:
             _LOGGER.info("Reminder button for task %s failed: %s", uid, err)
 
@@ -859,14 +857,20 @@ class TaskDragonCoordinator:
         return not plan["is_private"] and plan["archetype"] != ARCHETYPE_HOARD
 
     async def _entity_plan_ids(self) -> set[str]:
-        return {plan["id"] for plan in await self.db.list_plans(include_archived=True) if self.gets_entity(plan)}
+        """The plans the platforms build entities for at startup, which leaves out archived ones."""
+        return {plan["id"] for plan in await self.db.list_plans() if self.gets_entity(plan)}
 
     async def _after_change(self, plan_ids: set[str]) -> None:
         """Keep entities, listeners and the Mealie push in step with data changes."""
         if self._shutting_down:
             return
         plans = {plan["id"]: plan for plan in await self.db.list_plans(include_archived=True)}
-        current = {plan_id for plan_id, plan in plans.items() if self.gets_entity(plan)}
+        # An archived plan keeps the entity it has, but doesn't count as having one otherwise: it's added when unarchived.
+        current = {
+            plan_id
+            for plan_id, plan in plans.items()
+            if self.gets_entity(plan) and (not plan["archived"] or plan_id in self._known_plans)
+        }
         for plan_id in current - self._known_plans:
             async_dispatcher_send(self.hass, SIGNAL_PLAN_ADDED, plans[plan_id])
         for plan_id in self._known_plans - current:

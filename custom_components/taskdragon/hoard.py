@@ -1061,18 +1061,40 @@ class HoardManager:
         return None
 
     async def delete_item(self, item_id: str, actor: Actor) -> dict[str, Any]:
-        item, _section, plan = await self._require_item(item_id, actor)
+        item, section, plan = await self._require_item(item_id, actor)
         snapshot = await self.db.hoard_snapshot(item_id)
         await self.db.delete_row(HITEMS, item_id)
         self._notify([plan["id"]])
-        return {"plan_id": plan["id"], "snapshot": snapshot}
+        return {"plan_id": plan["id"], "snapshot": snapshot, "section": section}
 
     async def undo_delete(self, payload: Mapping[str, Any], actor: Actor) -> dict[str, Any]:
         """Undo handler for ``hoard_item`` (registered on the planner)."""
         await self._require_plan(payload.get("plan_id"), actor)
-        await self.db.restore_hoard_snapshot(payload["snapshot"])
+        await self.db.restore_hoard_snapshot(await self._rehome(payload["snapshot"], payload.get("section")))
         self._notify([payload["plan_id"]])
         return {"restored": [row["id"] for row in payload["snapshot"].get("hoard_items") or []]}
+
+    async def _rehome(self, snapshot: Mapping[str, Any], section: Mapping[str, Any] | None) -> Mapping[str, Any]:
+        """Point a deleted item whose section was deleted since at the place that section's items went.
+
+        The section's secrecy goes onto the item, so an Undo can't put a hidden gift in plain view.
+        """
+        gone: list[Mapping[str, Any]] = []
+        while section is not None and await self.db.row(HSECTIONS, section["id"]) is None:
+            gone.append(section)
+            section = section.get("_parent")
+        if not gone:
+            return snapshot
+        items = []
+        for row in snapshot.get("hoard_items") or []:
+            item = {**row, "section_id": section["id"] if section else None}
+            for lost in gone:
+                if lost.get("stealth_mode") and lost.get("created_by") and not item.get("stealth_mode"):
+                    item.update(stealth_mode=1, created_by=lost["created_by"], created_by_name=lost.get("created_by_name"))
+                for key in ("gift_for_person_id", "recipient_name"):
+                    item[key] = item.get(key) or lost.get(key)
+            items.append(item)
+        return {**snapshot, "hoard_items": items}
 
     async def set_status(self, item_id: str, status: str, actor: Actor) -> dict[str, Any]:
         return await self.save_item({"id": item_id, "status": status}, actor)

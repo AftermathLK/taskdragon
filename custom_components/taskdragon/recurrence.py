@@ -11,6 +11,7 @@ Two kinds of recurrence are supported:
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime, time, timedelta
 
 from dateutil.rrule import rrulestr
@@ -76,13 +77,44 @@ def validate_rrule(rule: str) -> str:
     return normalized
 
 
+def _parts(rule: str | None) -> dict[str, str]:
+    return dict(part.split("=", 1) for part in (normalize_rrule(rule) or "").split(";") if "=" in part)
+
+
+def _late_month_day(parts: Mapping[str, str]) -> int | None:
+    """The day of a "monthly on day 29, 30 or 31" rule, which shorter months don't have."""
+    day = parts.get("BYMONTHDAY", "")
+    if parts.get("FREQ") == "MONTHLY" and "BYDAY" not in parts and day.isdigit() and int(day) > 28:
+        return int(day)
+    return None
+
+
+def _series(rule: str, anchor: date) -> Iterable[datetime]:
+    """The occurrences of ``rule`` from ``anchor`` on.
+
+    A month without the rule's day uses its last day. RFC 5545 skips such a month, and the chore with it.
+    """
+    normalized = validate_rrule(rule)
+    parts = _parts(normalized)
+    day = _late_month_day(parts)
+    if day is not None:
+        parts["BYMONTHDAY"] = ",".join(str(d) for d in range(28, day + 1))
+        parts["BYSETPOS"] = "-1"
+        normalized = ";".join(f"{key}={value}" for key, value in parts.items())
+    return rrulestr(normalized, dtstart=datetime.combine(anchor, time()))
+
+
+def follows_anchor(rule: str | None) -> bool:
+    """Whether a rule repeats on the day its series started (plain "weekly") instead of naming its days (``BYDAY=TU``)."""
+    return not _parts(rule).keys() & {"BYDAY", "BYMONTHDAY"}
+
+
 def next_calendar_occurrence(rule: str, anchor: date, after: date) -> date | None:
     """Return the first occurrence of ``rule`` strictly after ``after``.
 
     ``anchor`` is the series start (dtstart), which aligns INTERVAL>1 rules.
     """
-    normalized = validate_rrule(rule)
-    series = rrulestr(normalized, dtstart=datetime.combine(anchor, time()))
+    series = _series(rule, anchor)
     limit = datetime.combine(after, time(23, 59, 59))
     for steps, occurrence in enumerate(series):
         if occurrence > limit:
@@ -102,8 +134,7 @@ def latest_calendar_occurrence(rule: str, anchor: date, after: date, until: date
 
     For a repeating task left unfinished, this is the date it most recently came round again.
     """
-    normalized = validate_rrule(rule)
-    series = rrulestr(normalized, dtstart=datetime.combine(anchor, time()))
+    series = _series(rule, anchor)
     end = datetime.combine(until, time(23, 59, 59))
     latest: date | None = None
     for steps, occurrence in enumerate(series):
@@ -120,8 +151,7 @@ def calendar_occurrences(rule: str, anchor: date, after: date, until: date, limi
     Used to show the coming repeats of a calendar-recurring task on the native
     calendar; raises ``ValueError`` for a rule :func:`validate_rrule` rejects.
     """
-    normalized = validate_rrule(rule)
-    series = rrulestr(normalized, dtstart=datetime.combine(anchor, time()))
+    series = _series(rule, anchor)
     start = datetime.combine(after, time(23, 59, 59))
     end = datetime.combine(until, time(23, 59, 59))
     found: list[date] = []
@@ -172,7 +202,7 @@ def describe(mode: str, rule: str | None, interval_days: int | None) -> str:
         return f"Every {interval_days} {unit} after completion"
     if mode != RECURRENCE_CALENDAR or not rule:
         return ""
-    parts = dict(part.split("=", 1) for part in (normalize_rrule(rule) or "").split(";") if "=" in part)
+    parts = _parts(rule)
     freq = parts.get("FREQ", "")
     interval = int(parts.get("INTERVAL", "1") or 1)
     names = {"MO": "Mon", "TU": "Tue", "WE": "Wed", "TH": "Thu", "FR": "Fri", "SA": "Sat", "SU": "Sun"}
@@ -184,6 +214,11 @@ def describe(mode: str, rule: str | None, interval_days: int | None) -> str:
         return f"{base} on {', '.join(days)}" if days else base
     if freq == "MONTHLY":
         base = "Monthly" if interval == 1 else f"Every {interval} months"
+        late = _late_month_day(parts)
+        if late == 31:
+            return f"{base} on the last day"
+        if late:
+            return f"{base} on day {late} (or the last day)"
         if parts.get("BYMONTHDAY"):
             return f"{base} on day {parts['BYMONTHDAY']}"
         return base

@@ -1745,13 +1745,17 @@ class TaskDragonDB:
                         exists = await self._fetchone("SELECT 1 FROM tasks WHERE uid = ?", (parent,))
                         if exists is None:
                             task = {**task, "parent_uid": None}
+                    if task.get("external_id"):
+                        cursor = await self.conn.execute(
+                            "DELETE FROM sync_tombstones WHERE external_id = ?", (task["external_id"],)
+                        )
+                        if cursor.rowcount < 1:
+                            # Mealie's copy is gone already. Still linked to it, the task would look deleted
+                            # over there and the next sync would remove it again, so it goes back as a new item.
+                            task = {**task, "external_id": None, "sync_hash": None, "synced_at": None}
                     if await self._fetchone("SELECT 1 FROM tasks WHERE uid = ?", (task["uid"],)) is None:
                         await self._insert(TASKS, task)
                         restored.append(task["uid"])
-                    if task.get("external_id"):
-                        await self.conn.execute(
-                            "DELETE FROM sync_tombstones WHERE external_id = ?", (task["external_id"],)
-                        )
                     inserted.add(task["uid"])
                     progress = True
                 pending = remaining
@@ -2093,6 +2097,28 @@ class TaskDragonDB:
         )
         return row[0] if row else None
 
+    async def rekey_item_history(self, key_of: Callable[[str], str]) -> None:
+        """Move learned items to the key their name has now, so a better plural rule doesn't forget their aisle."""
+        async with self._tx():
+            for row in await self._fetchall("SELECT * FROM item_history"):
+                key = key_of(row["display_name"])
+                if not key or key == row["name_key"]:
+                    continue
+                await self.conn.execute(
+                    "DELETE FROM item_history WHERE plan_id = ? AND name_key = ?", (row["plan_id"], row["name_key"])
+                )
+                await self.conn.execute(
+                    """
+                    INSERT INTO item_history (plan_id, name_key, display_name, category, times_added, last_added_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(plan_id, name_key) DO UPDATE SET
+                        category = COALESCE(item_history.category, excluded.category),
+                        times_added = item_history.times_added + excluded.times_added,
+                        last_added_at = MAX(item_history.last_added_at, excluded.last_added_at)
+                    """,
+                    (row["plan_id"], key, row["display_name"], row["category"], row["times_added"], row["last_added_at"]),
+                )
+
     async def item_history(self, plan_id: str, limit: int = 40) -> list[dict[str, Any]]:
         rows = await self._fetchall(
             "SELECT * FROM item_history WHERE plan_id = ? ORDER BY times_added DESC, last_added_at DESC LIMIT ?",
@@ -2114,8 +2140,12 @@ class TaskDragonDB:
         return [row[0] for row in rows]
 
     async def clear_tombstone(self, external_id: str) -> None:
+        """An item is gone from Mealie: forget it, and unlink a task that an Undo brought back meanwhile."""
         async with self._tx():
             await self.conn.execute("DELETE FROM sync_tombstones WHERE external_id = ?", (external_id,))
+            await self.conn.execute(
+                "UPDATE tasks SET external_id = NULL, sync_hash = NULL, synced_at = NULL WHERE external_id = ?", (external_id,)
+            )
 
     # ------------------------------------------------------------------
     # Barcode mappings
@@ -2387,7 +2417,7 @@ class TaskDragonDB:
                         if name not in prepared:
                             continue
                         columns, values = prepared[name]
-                        inserted = await self._restore_rows(name, schema, columns, values, merge=mode == "merge")
+                        inserted = await self._restore_rows(name, schema, columns, values, warnings, merge=mode == "merge")
                         entry(name)["inserted"] += inserted
                         entry(name)["skipped"] += len(values) - inserted
                     for _ in range(10):  # removing an orphan can orphan its own children
@@ -2407,10 +2437,19 @@ class TaskDragonDB:
         return {"tables": report, "warnings": warnings}
 
     async def _restore_rows(
-        self, name: str, schema: Mapping[str, Mapping[str, Any]], columns: list[str], values: list[tuple[Any, ...]], *, merge: bool
+        self,
+        name: str,
+        schema: Mapping[str, Mapping[str, Any]],
+        columns: list[str],
+        values: list[tuple[Any, ...]],
+        warnings: list[str],
+        *,
+        merge: bool,
     ) -> int:
         table = _live_ident(name, schema)
         info = schema[name]
+        if merge and name in _NUMBERED_WITHIN:
+            values = await self._renumber_taken(name, columns, values, warnings)
         if merge and info["rowid_key"] and info["primary_key"][0] in columns:
             # Merging a log table: match rows on their content and let SQLite number the new ones.
             key = columns.index(info["primary_key"][0])
@@ -2430,6 +2469,40 @@ class TaskDragonDB:
         await self.conn.executemany(sql, values)
         return self.conn.total_changes - before
 
+    async def _renumber_taken(
+        self, name: str, columns: list[str], values: list[tuple[Any, ...]], warnings: list[str]
+    ) -> list[tuple[Any, ...]]:
+        """Give merged maintenance rows a free number when theirs was reused since the backup.
+
+        Numbers of deleted objects and tasks are handed out again, and the unique index on them
+        would otherwise make the merge skip the row (and then drop an object's tasks with it).
+        """
+        scope = _NUMBERED_WITHIN[name]
+        if not {"id", scope, "number"} <= set(columns):
+            return values
+        at_id, at_scope, at_number = (columns.index(c) for c in ("id", scope, "number"))
+        live = await self._fetchall("SELECT id, " + _ident(scope) + ", number FROM " + _ident(name))
+        known = {row[0] for row in live}
+        taken = {(row[1], row[2]) for row in live}
+        highest: dict[Any, int] = {}
+        for parent, number in [*taken, *((row[at_scope], row[at_number]) for row in values)]:
+            if isinstance(number, int):
+                highest[parent] = max(highest.get(parent, 0), number)
+        out: list[tuple[Any, ...]] = []
+        for row in values:
+            parent, number = row[at_scope], row[at_number]
+            if row[at_id] not in known and (parent, number) in taken:
+                highest[parent] = highest.get(parent, 0) + 1
+                label = str(row[columns.index("name")])[:80] if "name" in columns else "An entry"
+                warnings.append(f"{label} is now #{highest[parent]}, because #{number} is in use")
+                row = tuple(highest[parent] if i == at_number else value for i, value in enumerate(row))
+            taken.add((parent, row[at_number]))
+            out.append(row)
+        return out
+
+
+# Tables whose rows carry a number that's unique within a parent, and the column naming that parent.
+_NUMBERED_WITHIN = {"maint_objects": "plan_id", "maint_tasks": "object_id"}
 
 _LIVE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 

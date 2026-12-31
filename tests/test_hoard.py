@@ -647,3 +647,40 @@ async def test_categories_are_cloned_and_listed_for_scans(hoard, planner) -> Non
     names = [s["name"] for s in scan["sections"]]
     assert names.index("Christmas › Ellie") == names.index("Christmas") + 1
     assert "Christmas › Sam" not in [s["name"] for s in (await hoard.scan_price_check("012345678905", SAM, plan_id=plan["id"]))["sections"]]
+
+
+async def test_undo_a_delete_after_its_section_was_deleted(hoard, planner) -> None:
+    plan = hoard.test_plan
+
+    async def delete_then_undo(section_id: str, *gone: str) -> dict:
+        item = await hoard.save_item({"plan_id": plan["id"], "section_id": section_id, "title": "Kayak"}, ALEX)
+        await hoard.record_price(item["id"], ALEX, price=499, store="REI")
+        token = planner.stash_undo("hoard_item", await hoard.delete_item(item["id"], ALEX), ALEX)
+        for deleted in gone:
+            await hoard.delete_section(deleted, ALEX)
+        assert (await planner.undo(token, ALEX))["restored"] == [item["id"]]
+        return await planner.db.row(HITEMS, item["id"])
+
+    plain = await hoard.save_section({"plan_id": plan["id"], "name": "Boats"}, ALEX)
+    item = await delete_then_undo(plain["id"], plain["id"])
+    assert item["section_id"] is None and not item["stealth_mode"]
+    assert "Kayak" in [i["title"] for i in (await hoard.board(plan["id"], SAM))["items"]]
+    await hoard.delete_item(item["id"], ALEX)
+
+    # A category's items move up to its occasion, so that's where an undone one goes too.
+    party = await hoard.save_section({"plan_id": plan["id"], "name": "Party"}, ALEX)
+    games = await hoard.save_section({"plan_id": plan["id"], "name": "Games", "parent_id": party["id"]}, ALEX)
+    item = await delete_then_undo(games["id"], games["id"])
+    assert item["section_id"] == party["id"]
+    await hoard.delete_item(item["id"], ALEX)
+
+    # What the section kept secret stays secret.
+    secret = await hoard.save_section({"plan_id": plan["id"], "name": "Surprise", "stealth_mode": True}, ALEX)
+    item = await delete_then_undo(secret["id"], secret["id"])
+    assert "Kayak" in [i["title"] for i in (await hoard.board(plan["id"], ALEX))["items"]]
+    assert "Kayak" not in str((await hoard.board(plan["id"], SAM))["items"])
+    await hoard.delete_item(item["id"], ALEX)
+    for_sam = await hoard.save_section({"plan_id": plan["id"], "name": "For Sam", "gift_for_person_id": "person.sam"}, ALEX)
+    await delete_then_undo(for_sam["id"], for_sam["id"])
+    assert "Kayak" not in str((await hoard.board(plan["id"], SAM))["items"])
+    assert "Kayak" in [i["title"] for i in (await hoard.board(plan["id"], KID))["items"]]

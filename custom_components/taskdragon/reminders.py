@@ -37,7 +37,7 @@ REMIND_TARGET_RE = re.compile(r"^notify\.[a-z0-9_]{1,120}$")
 _CLOCK_RE = re.compile(r"^\s*(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?\s*$")
 _UID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # A reminder Home Assistant couldn't send on time (it was off, the task was snoozed
-# past it) is dropped once it's this late rather than arriving hours afterwards.
+# past it in the app) is dropped once it's this late rather than arriving hours afterwards.
 STALE_AFTER = timedelta(hours=6)
 BUCKET_TIMES = {"morning": time(8), "afternoon": time(13), "evening": time(18), BUCKET_ANYTIME: time(9)}
 ACTION_DONE = "TASKDRAGON_DONE_"
@@ -46,6 +46,8 @@ SNOOZE_MINUTES = 60
 # A reminder the phone hasn't confirmed is sent again this long after it first went out.
 RETRY_AFTER = (timedelta(minutes=2), timedelta(minutes=10))
 GIVE_UP_AFTER = timedelta(minutes=15)
+# In a task's ``extra``: the reminder that Snooze was tapped on, as ``{"for": occurrence date, "until": wake time}``.
+SNOOZED_REMINDER = "snoozed_reminder"
 TAG_PREFIX = "taskdragon-task-"
 
 WAIT = "wait"  # not yet time
@@ -116,11 +118,39 @@ def reminder_moment(task: Mapping[str, Any], tz: tzinfo, today: date | None = No
     return datetime.combine(occurrence, reminder_clock(task, tz), tzinfo=tz)
 
 
+def snoozed_reminder(task: Mapping[str, Any], tz: tzinfo) -> tuple[date, datetime] | None:
+    """The occurrence whose reminder was snoozed on the phone and when it comes back, or ``None``.
+
+    It no longer counts once that reminder went out again, or the task was finished and moved on to a later date.
+    """
+    saved = (task.get("extra") or {}).get(SNOOZED_REMINDER)
+    due = parse_date(task.get("due_date"))
+    if not isinstance(saved, Mapping) or due is None or task.get("reminded_for"):
+        return None
+    occurrence, wake = parse_date(saved.get("for")), parse_datetime(saved.get("until"), tz)
+    if occurrence is None or wake is None or occurrence < due:
+        return None
+    return occurrence, wake
+
+
+def next_reminder(task: Mapping[str, Any], tz: tzinfo, today: date) -> tuple[date, datetime] | None:
+    """The occurrence to remind about next and when, or ``None`` without a due date.
+
+    A snoozed reminder is due when it wakes, however long after its original time that is.
+    """
+    snoozed = snoozed_reminder(task, tz)
+    if snoozed is not None:
+        return snoozed
+    moment = reminder_moment(task, tz, today)
+    return (moment.date(), moment) if moment is not None else None
+
+
 def reminder_state(task: Mapping[str, Any], now: datetime, tz: tzinfo) -> str:
     """What to do about a task's reminder right now: :data:`WAIT`, :data:`SEND`, :data:`STALE` or :data:`NONE`."""
-    moment = reminder_moment(task, tz, now.astimezone(tz).date())
-    if not task.get("remind_target") or moment is None or task.get("reminded_for") == moment.date().isoformat():
+    upcoming = next_reminder(task, tz, now.astimezone(tz).date())
+    if not task.get("remind_target") or upcoming is None or task.get("reminded_for") == upcoming[0].isoformat():
         return NONE
+    moment = upcoming[1]
     if now < moment:
         return WAIT
     return STALE if now - moment > STALE_AFTER else SEND

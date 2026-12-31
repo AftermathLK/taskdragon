@@ -112,6 +112,13 @@ _TRAILING_QTY_RE = re.compile(
     rf"^(?P<name>.+?)(?:\s*[,(-]\s*|\s+)(?:x\s*)?(?P<qty>{_NUMBER})\s*(?P<unit>[a-zA-Z. ]{{0,14}})\)?\s*$"
 )
 
+# What follows a number that is part of the name instead of an amount: "2% milk", "3-in-1 oil",
+# '9" pie crusts', "7 up", "5 hour energy", "2 ply toilet paper".
+_NAME_NUMBER_RE = re.compile(
+    r"\s*%|-[a-z]|\s*[\"'\u201d\u2033\u2019\u00b0]|\s+in\s+(?:1|one)\b|\s+(?:up|hour|hr|minute|volt|watt|ply|percent)\b",
+    re.IGNORECASE,
+)
+
 # Words describing preparation that do not change what you buy.
 _PREP_WORDS = {
     "chopped", "diced", "minced", "sliced", "grated", "shredded", "crushed", "ground fresh",
@@ -242,6 +249,11 @@ def _split_unit(rest: str) -> tuple[tuple[str, str] | None, str]:
     return None, rest
 
 
+def _number_in_name(tail: str) -> bool:
+    """Whether the number before ``tail`` belongs to the item's name: "7up" and "9V batteries", but not "500g flour"."""
+    return _NAME_NUMBER_RE.match(tail) is not None or (tail[:1].isalpha() and _split_unit(tail)[0] is None)
+
+
 def parse_item(text: str) -> ParsedItem:
     """Parse a free-text line such as ``"2 lbs ground beef"`` or ``"garlic powder"``."""
     original = (text or "").strip()
@@ -261,7 +273,11 @@ def parse_item(text: str) -> ParsedItem:
         )
 
     match = _QTY_RE.match(working)
-    if match and not re.match(r"^\d+x\d+", working, re.IGNORECASE):
+    if (
+        match
+        and not re.match(r"^\d+x\d+", working, re.IGNORECASE)
+        and not _number_in_name(working[match.end("qty2" if match.group("qty2") else "qty"):])
+    ):
         value = parse_number(match.group("qty"))
         if match.group("qty2"):
             upper = parse_number(match.group("qty2"))
@@ -306,9 +322,18 @@ _SINGULAR_EXCEPTIONS = {
 }
 
 
+# Plurals of words that already end in -ie, which "berries" -> "berry" would get wrong.
+_IE_PLURALS = {
+    "brownies", "cookies", "cuties", "hoagies", "hoodies", "movies", "onesies", "pierogies", "pies", "potpies",
+    "smoothies", "ties", "veggies", "weenies", "wheaties",
+}
+
+
 def singularize(word: str) -> str:
     """Very small English singularizer good enough for grocery keys."""
     lower = word.lower()
+    if lower in _IE_PLURALS:
+        return lower[:-1]
     if len(lower) <= 3 or lower in _SINGULAR_EXCEPTIONS or lower.endswith("ss"):
         return lower
     if lower.endswith("ies"):

@@ -42,7 +42,7 @@ Everyday tips:
 
 ## Recurrence
 
-- **Calendar** (`FREQ=DAILY`, `FREQ=WEEKLY;BYDAY=TU,FR`, `FREQ=MONTHLY;BYMONTHDAY=1`, or any daily, weekly, monthly or yearly RRULE built from `INTERVAL`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `COUNT` and `UNTIL`): the next due date is the next occurrence after both today and the current due date, so a late completion never schedules the next one in the past.
+- **Calendar** (`FREQ=DAILY`, `FREQ=WEEKLY;BYDAY=TU,FR`, `FREQ=MONTHLY;BYMONTHDAY=1`, or any daily, weekly, monthly or yearly RRULE built from `INTERVAL`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `COUNT` and `UNTIL`): the next due date is the next occurrence after both today and the current due date, so a late completion never schedules the next one in the past. *Monthly* on day 29, 30 or 31 means the last day of a month that's shorter.
 - **Rolling**: N days after the day you actually finished it.
 
 Completed recurring tasks stay checked until the rollover hour, then re-open, and their checklists reset with them. Streaks count consecutive on-time completions. Maintenance tasks have their own scheduling, described next.
@@ -55,7 +55,7 @@ Completed recurring tasks stay checked until the rollover hour, then re-open, an
 - A **specific phone or tablet** comes from the companion apps that have notifications turned on. Administrators can also pick any other `notify.*` service, like a Telegram or Pushover service.
 - **At** is the time on the due date. Leave it empty to use the due time, or the time of day (Morning 08:00, Afternoon 13:00, Evening 18:00, Anytime 09:00). A task needs a due date or a repeat for reminders.
 - A repeating task is reminded once for each occurrence, also when the one before was never ticked off. (One that repeats *after completion* waits until it's done, and so is reminded once.) Completing it early skips that day's reminder. If you set or move a reminder to a time that has already passed today, it starts with the next occurrence.
-- The notification has **Done** and **Snooze 60 min** buttons, which act as whoever owns the phone (and do nothing on a list that person can't see). After a snooze, the reminder comes back when the task wakes up. Tapping the notification opens the task in TaskDragon.
+- The notification has **Done** and **Snooze 60 min** buttons, which act as whoever owns the phone (and do nothing on a list that person can't see). After a snooze, the reminder comes back when the task wakes up, however late you tapped it. Tapping the notification opens the task in TaskDragon.
 - If Home Assistant was off at reminder time, the reminder still goes out when it starts, unless it's more than six hours late.
 - An Android phone confirms that it got the reminder. If it doesn't, the reminder is sent again after 2 and 10 minutes, without making a second sound if the first did arrive. iPhones can't confirm, so theirs go out once.
 - On Android, TaskDragon's notifications have their own channel, *TaskDragon reminders*. Change its sound or priority in the phone's settings, under the Home Assistant app's notifications.
@@ -245,7 +245,7 @@ Home Assistant's own backups already include TaskDragon's database and documents
 
 - **Download portable backup (.zip)** streams a fresh `taskdragon_portable_backup_YYYYMMDD_HHMMSS.zip` to your phone or PC.
 - **Trigger local server snapshot now** writes one to `/config/backups/taskdragon/`. A **daily snapshot** runs at 03:15 by default (time and on/off are adjustable) and only the last **14** are kept (also adjustable). Each snapshot in the list has **Download**, **Restore** and delete. `taskdragon.create_backup` does the same from an automation, e.g. before installing updates.
-- **Upload & restore** accepts a portable `.zip` (or just its `database_dump.json`) with **Merge import** (adds what's missing, never deletes or overwrites; log rows are matched on content so nothing doubles) or **Full disaster-recovery replace**. Before anything changes, every file is checked against the SHA-256 in the manifest, the schema version is checked (a backup from a newer TaskDragon is refused), and a **pre-restore safety snapshot** is written. Unknown tables or columns (from a newer version) are skipped with a warning, rows that would point at something missing are dropped, and the whole database step runs as one transaction. Open cards refresh when it's done.
+- **Upload & restore** accepts a portable `.zip` (or just its `database_dump.json`) with **Merge import** (adds what's missing, never deletes or overwrites; log rows are matched on content so nothing doubles, and a maintenance object or task whose number is in use again gets the next free one) or **Full disaster-recovery replace**. Before anything changes, every file is checked against the SHA-256 in the manifest, the schema version is checked (a backup from a newer TaskDragon is refused), and a **pre-restore safety snapshot** is written. Unknown tables or columns (from a newer version) are skipped with a warning, rows that would point at something missing are dropped, and the whole database step runs as one transaction. Open cards refresh when it's done.
 
 What's inside the zip:
 
