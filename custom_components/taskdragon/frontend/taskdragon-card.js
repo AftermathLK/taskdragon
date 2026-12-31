@@ -14,7 +14,7 @@
  * inject markup or script into the dashboard.
  */
 
-const TD_VERSION = "1.6.8";
+const TD_VERSION = "1.6.9";
 
 /* The TaskDragon emblem (an ouroboros dragon) as a Home Assistant icon set, so
  * `taskdragon:dragon` works in the sidebar, in <ha-icon> and in this card. */
@@ -274,6 +274,42 @@ function simpleMarkdown(text) {
 /* Shared data store (one per HA connection)                           */
 /* ------------------------------------------------------------------ */
 
+/** Home Assistant reports a dropped connection as a number or a wrapped reply; make every error a plain {code, message}. */
+function asError(err) {
+  if (typeof err?.message === "string" && err.message) return err;
+  const inner = err?.error;
+  const code = typeof err === "number" ? err : (inner?.code ?? (typeof inner === "number" ? inner : undefined));
+  if (code === 1 || code === 3 || /connection lost/i.test(inner?.message || "")) return { code: "connection_lost", message: "No connection to Home Assistant. Try again in a moment." };
+  if (typeof inner?.message === "string" && inner.message) return { code, message: inner.message };
+  return { code, message: typeof err === "string" && err ? err : "Something went wrong. Try again in a moment." };
+}
+
+/** Text boxes that keep what is typed in them when the card redraws or a save fails. */
+const DRAFT_FIELDS =
+  "[data-quick-input],[data-shop-input],[data-trip-input],[data-bom-input],[data-bom-qty],[data-pantry-input],[data-new-section],[data-section-input]," +
+  "[data-subtask-for],[data-seasoning-input],[data-hoard-input],[data-hurl],[data-hrecord],[data-hrecord-store],[data-hsel],.msettings-form [name]";
+
+const draftKey = (el) => {
+  const data = Object.entries(el.dataset).filter(([key]) => key !== "focus").sort(([a], [b]) => (a < b ? -1 : 1));
+  return JSON.stringify([el.tagName, el.getAttribute("name"), el.closest("[data-form]")?.dataset.form, data]);
+};
+
+/** What a field showed when it was drawn, before anybody typed. */
+const drawnValue = (el) => (el instanceof HTMLSelectElement ? ([...el.options].find((o) => o.defaultSelected) || el.options[0])?.value : el.defaultValue);
+
+/**
+ * Buttons that save something. A second tap while the first is still on its way, or right after it, does nothing.
+ * Steppers (+1 / -1) and checkboxes are not here: tapping those twice means twice.
+ */
+const ONCE_ACTIONS = new Set(
+  `dialog-save trip-save plan-save pantry-save bulk-do promote-to promote-recurring snooze-time snooze-custom snooze-ctx snooze-entity skip
+   history-add bom-push claim clear-completed mealie-sync m-complete m-complete-save m-skip m-bulk m-object-save m-task-save m-part-save m-link-save
+   m-salt-fill-save m-salt-level m-salt-empty m-save-settings m-apply-rec r-add r-review-save r-plan-save s-use s-restock s-restock-custom s-link-save
+   h-save h-section-save h-next h-status h-purchase-save h-record h-url-add h-url-sel h-scan-add h-scan-bought h-scan-gift-save h-settings-save
+   h-deal-promote h-deal-dismiss`.split(/\s+/),
+);
+const ONCE_HOLD_MS = 800;
+
 class TaskDragonStore {
   static for(hass) {
     const conn = hass.connection;
@@ -308,7 +344,7 @@ class TaskDragonStore {
     try {
       this._unsub = await this.conn.subscribeMessage(() => this.refreshSoon(), { type: "taskdragon/subscribe" });
     } catch (err) {
-      this.error = err.message || String(err);
+      this.error = asError(err).message;
     }
     await this.refresh();
   }
@@ -329,7 +365,7 @@ class TaskDragonStore {
       this.board = await this.conn.sendMessagePromise({ type: "taskdragon/get_board" });
       this.error = null;
     } catch (err) {
-      this.error = err.message || String(err);
+      this.error = asError(err).message;
     }
     this._emit();
   }
@@ -351,8 +387,12 @@ class TaskDragonStore {
     this._emit();
   }
 
-  call(message) {
-    return this.conn.sendMessagePromise(message);
+  async call(message) {
+    try {
+      return await this.conn.sendMessagePromise(message);
+    } catch (err) {
+      throw asError(err);
+    }
   }
 }
 
@@ -1386,6 +1426,7 @@ button.link:hover { background: color-mix(in srgb, var(--td-accent) 10%, transpa
 .pack-name { flex: 1 1 auto; min-width: 0; font-size: 1rem; word-break: break-word; transition: opacity .12s; cursor: pointer; }
 .pack-row.done .pack-name { text-decoration: line-through; opacity: .5; }
 .icon-btn.repeat.on { color: var(--td-accent); background: color-mix(in srgb, var(--td-accent) 12%, transparent); }
+[data-action][aria-busy="true"] { opacity: .55; cursor: progress; }
 .td-bulkbar { position: sticky; bottom: 0; z-index: 5; display: flex; gap: 6px; padding: 10px 14px; background: var(--td-bg); border-radius: var(--td-radius) var(--td-radius) 0 0; box-shadow: var(--td-elev); flex-wrap: wrap; align-items: center; }
 .td-bulkbar select { min-height: 36px; padding: 4px 8px; }
 .sel { width: 22px; height: 22px; min-height: 0; flex: 0 0 auto; margin: 7px 0 0 4px; accent-color: var(--td-accent); }
@@ -2019,9 +2060,54 @@ class TaskDragonCard extends HTMLElement {
 
   /* ---------------- Body ---------------- */
 
+  /** What was typed into the boxes of ``root`` and not sent yet, and which one has the cursor. */
+  _captureDrafts(root) {
+    const active = this.shadowRoot.activeElement;
+    return [...root.querySelectorAll(DRAFT_FIELDS)]
+      .filter((el) => el === active || el.value !== drawnValue(el))
+      .map((el) => ({ key: draftKey(el), drawn: drawnValue(el), value: el.value, active: el === active, start: el.selectionStart, end: el.selectionEnd }));
+  }
+
+  /** Put it back after a redraw, unless the saved value changed in the meantime. */
+  _restoreDrafts(root, drafts) {
+    if (!drafts.length) return;
+    const fields = new Map([...root.querySelectorAll(DRAFT_FIELDS)].reverse().map((el) => [draftKey(el), el]));
+    for (const draft of drafts) {
+      const el = fields.get(draft.key);
+      if (!el) continue;
+      if (draft.value !== draft.drawn && drawnValue(el) === draft.drawn) el.value = draft.value;
+      const details = el.closest("details");
+      if (details) details.open = true;
+      if (!draft.active) continue;
+      el.focus();
+      try {
+        el.setSelectionRange(draft.start, draft.end);
+      } catch (_err) {
+        /* not a text input */
+      }
+    }
+  }
+
+  /** Empty the boxes and send what was in them; if that fails, the text comes back (also into a redrawn box). */
+  async _sendTyped(inputs, send, left = "") {
+    const typed = inputs.filter(Boolean).map((el) => ({ el, key: draftKey(el), value: el.value }));
+    for (const { el } of typed) el.value = left;
+    try {
+      return await send();
+    } catch (err) {
+      const fields = [...this.shadowRoot.querySelectorAll(DRAFT_FIELDS)];
+      for (const { el, key, value } of typed) {
+        const live = el.isConnected ? el : fields.find((field) => draftKey(field) === key);
+        if (live && live.value === left) live.value = value;
+      }
+      throw err;
+    }
+  }
+
   _renderBody() {
     const body = this.shadowRoot.querySelector(".td-body");
     const focus = this._captureFocus();
+    const drafts = this._captureDrafts(body);
     const tab = this._currentTab();
     let content;
     if (tab === "quick") content = this._quickWorkspaceHtml();
@@ -2036,6 +2122,7 @@ class TaskDragonCard extends HTMLElement {
     this._hydrateRecipeImages(body);
     this._hHydrate(body);
     this._placeMenus(body);
+    this._restoreDrafts(body, drafts);
     this._restoreFocus(focus);
   }
 
@@ -3120,6 +3207,30 @@ class TaskDragonCard extends HTMLElement {
     return date.toISOString().slice(0, 10);
   }
 
+  /** The dates a repeating task comes round on after its next one, from ``from`` up to ``until``, the way the server counts them. */
+  _mUpcoming(task, from, until) {
+    const { interval_value: value, interval_unit: unit, schedule_mode: mode, next_due: due } = task;
+    if (!(value > 0) || !["rolling", "planned"].includes(mode)) return [];
+    const inSeason = (iso) => !task.active_months?.length || task.active_months.includes(Number(iso.slice(5, 7)));
+    const shift = (iso) => {
+      for (let i = 0; i < 12 && !inSeason(iso); i += 1) iso = this._mAddInterval(`${iso.slice(0, 7)}-01`, 1, "months");
+      return iso;
+    };
+    // On fixed dates every one is counted from the anchor (the 31st, or the last day of a shorter month); else from the one before.
+    const anchor = mode === "planned" ? task.anchor_date || due : null;
+    const dates = new Set();
+    let last = due;
+    for (let i = 1; i < 5000 && last <= until; i += 1) {
+      const raw = anchor ? this._mAddInterval(anchor, value * i, unit) : this._mAddInterval(last, value, unit);
+      if (raw > until) break;
+      if (raw <= due) continue;
+      const next = shift(raw);
+      last = anchor ? raw : next;
+      if (next > due && next >= from && next <= until) dates.add(next);
+    }
+    return dates;
+  }
+
   _mCalendar(mb) {
     const ui = this._ui.maint;
     const month = ui.calMonth || mb.today.slice(0, 7);
@@ -3135,14 +3246,7 @@ class TaskDragonCard extends HTMLElement {
     };
     for (const task of mb.tasks.filter((t) => !t.archived && t.next_due)) {
       add(task.next_due, { task, cls: MAINT_STATUS[task.status]?.cls || "ok" });
-      if (task.interval_value && ["rolling", "planned"].includes(task.schedule_mode)) {
-        let next = task.next_due;
-        for (let i = 0; i < 24; i += 1) {
-          next = this._mAddInterval(next, task.interval_value, task.interval_unit);
-          if (next > monthEnd) break;
-          add(next, { task, cls: "proj" });
-        }
-      }
+      for (const next of this._mUpcoming(task, start.toISOString().slice(0, 10), monthEnd)) add(next, { task, cls: "proj" });
     }
     for (const event of mb.events.filter((e) => e.kind === "completed" && e.task_id)) {
       add(localISODate(new Date(event.occurred_at)), { task: { id: event.task_id, name: event.task_name, object_name: event.object_name }, cls: "done" });
@@ -3182,7 +3286,7 @@ class TaskDragonCard extends HTMLElement {
     const spend = mb.spend;
     const max = Math.max(1, ...spend.by_month);
     return html`<div class="mcard"><h3><ha-icon icon="mdi:cog-outline"></ha-icon>Maintenance settings</h3>
-        <div class="form msettings-form">
+        <div class="form msettings-form" data-form="${mb.plan.id}">
           <label>Cost accounting<select name="cost_mode">
             <option value="consumption" ${s.cost_mode === "consumption" ? html`selected` : ""}>Book part cost when a task uses it</option>
             <option value="purchase" ${s.cost_mode === "purchase" ? html`selected` : ""}>Book part cost when it is bought</option></select></label>
@@ -3820,14 +3924,20 @@ class TaskDragonCard extends HTMLElement {
       if (this._recipes?.data) this._recipes.data.settings = this._importSettings;
     } catch (err) {
       this._fail(err);
+      this._renderBody();
+      return false;
     }
     this._renderBody();
+    return true;
   }
 
-  _seasoningAdd(input) {
-    const value = (input || this.shadowRoot.querySelector("[data-seasoning-input]"))?.value.trim();
+  async _seasoningAdd(input) {
+    input ||= this.shadowRoot.querySelector("[data-seasoning-input]");
+    const value = input?.value.trim();
     if (!value || !this._importSettings) return;
-    return this._saveImportSettings({ seasonings: [...this._importSettings.seasonings, value] });
+    await this._sendTyped([input], async () => {
+      if (!(await this._saveImportSettings({ seasonings: [...this._importSettings.seasonings, value] }))) throw new Error("not saved");
+    });
   }
 
   _recipeResultToast(res) {
@@ -5852,11 +5962,16 @@ class TaskDragonCard extends HTMLElement {
     let saved;
     try {
       saved = await this._call({ type: "taskdragon/hoard_save_item", item });
-      if (!d.item.id && (v.first_url || "").trim()) saved = await this._call({ type: "taskdragon/hoard_add_url", item_id: saved.id, url: v.first_url.trim() });
     } catch (_err) {
-      d.busy = false;
-      if (this._dialog === d) this._renderDialog();
+      d.busy = false; // reported by _call; the form stays as it is
       return;
+    }
+    if (!d.item.id && link) {
+      try {
+        saved = await this._store.call({ type: "taskdragon/hoard_add_url", item_id: saved.id, url: link });
+      } catch (err) {
+        return this._hAddedWithoutLink(saved, err);
+      }
     }
     this._hPut(saved);
     if (d.item.id) this._hOpenDetail(d.planId, saved.id);
@@ -5864,6 +5979,13 @@ class TaskDragonCard extends HTMLElement {
       this._closeDialog();
       this._showToast(`Added ${saved.title}`);
     }
+  }
+
+  /** The item was added but the store refused: open it, ready for another link, so nobody adds it twice. */
+  _hAddedWithoutLink(item, err) {
+    this._hPut(item);
+    this._showToast(`Added ${item.title}, but not its link: ${err.message}`);
+    return this._hOpenDetail(item.plan_id, item.id, true);
   }
 
   /** Copy the add / edit form into the dialog's draft, so a re-render keeps what was typed. */
@@ -5916,8 +6038,7 @@ class TaskDragonCard extends HTMLElement {
     if (PRODUCT_LINK.test(title)) return this._hQuickAddLink(planId, input, title, item.section_id);
     if (title.length > 200) return this._showToast("Names can be up to 200 characters");
     try {
-      const saved = await this._call({ type: "taskdragon/hoard_save_item", item: { plan_id: planId, title, section_id: item.section_id || null } });
-      input.value = "";
+      const saved = await this._sendTyped([input], () => this._call({ type: "taskdragon/hoard_save_item", item: { plan_id: planId, title, section_id: item.section_id || null } }));
       this._hPut(saved);
       this._showToast(`Added ${saved.title} as a concept tag — link a store or turn on the deal radar any time`);
     } catch (_err) {
@@ -5927,10 +6048,9 @@ class TaskDragonCard extends HTMLElement {
 
   /** A product link in the add box: name the item from the store's page and start tracking its price there. */
   async _hQuickAddLink(planId, input, url, sectionId) {
-    input.disabled = true;
+    this._showToast("Looking up the product…");
     try {
-      const found = await this._call({ type: "taskdragon/hoard_preview_url", plan_id: planId, url });
-      input.value = "";
+      const found = await this._sendTyped([input], () => this._call({ type: "taskdragon/hoard_preview_url", plan_id: planId, url }));
       if (!found.title) {
         // No name anywhere: the full form, with the link already in it.
         const d = { kind: "hoard-edit", planId, item: this._hNewItem(planId, { section_id: sectionId || "", first_url: found.url, image_url: found.image_url || "" }), lookedUp: found.url };
@@ -5939,13 +6059,15 @@ class TaskDragonCard extends HTMLElement {
       }
       let saved = await this._call({ type: "taskdragon/hoard_save_item", item: { plan_id: planId, title: found.title, section_id: sectionId || null, ...(found.image_url ? { image_url: found.image_url } : {}) } });
       this._hPut(saved);
-      saved = await this._call({ type: "taskdragon/hoard_add_url", item_id: saved.id, url: found.url });
+      try {
+        saved = await this._store.call({ type: "taskdragon/hoard_add_url", item_id: saved.id, url: found.url });
+      } catch (err) {
+        return this._hAddedWithoutLink(saved, err);
+      }
       this._hPut(saved);
       this._showToast(`Added ${saved.title}${found.from_page ? "" : " (named from the link)"} — tracking its price at ${found.retailer}`);
     } catch (_err) {
       /* reported by _call */
-    } finally {
-      input.disabled = false;
     }
   }
 
@@ -6389,7 +6511,7 @@ class TaskDragonCard extends HTMLElement {
         const input = this.shadowRoot.querySelector(`[data-hurl="${CSS.escape(id)}"]`);
         const url = input?.value.trim();
         if (!url) return this._showToast("Paste a product page address first");
-        const res = await this._call({ type: "taskdragon/hoard_add_url", item_id: id, url });
+        const res = await this._sendTyped([input], () => this._call({ type: "taskdragon/hoard_add_url", item_id: id, url }));
         this._hPut(res);
         this._showToast("Store added — checking its price…");
         setTimeout(() => this._loadHoard(res.plan_id), 12000);
@@ -6408,10 +6530,11 @@ class TaskDragonCard extends HTMLElement {
         return;
       }
       case "h-record": {
-        const price = Number(this.shadowRoot.querySelector(`[data-hrecord="${CSS.escape(id)}"]`)?.value);
-        const store = this.shadowRoot.querySelector("[data-hrecord-store]")?.value.trim() || null;
+        const boxes = [this.shadowRoot.querySelector(`[data-hrecord="${CSS.escape(id)}"]`), this.shadowRoot.querySelector("[data-hrecord-store]")];
+        const price = Number(boxes[0]?.value);
+        const store = boxes[1]?.value.trim() || null;
         if (!(price > 0)) return this._showToast("Enter the price you saw");
-        const res = await this._call({ type: "taskdragon/hoard_record_price", item_id: id, price, store, source: "in_store" });
+        const res = await this._sendTyped(boxes, () => this._call({ type: "taskdragon/hoard_record_price", item_id: id, price, store, source: "in_store" }));
         this._hPut(res);
         return this._hOpenDetail(res.plan_id, res.id);
       }
@@ -6613,6 +6736,9 @@ class TaskDragonCard extends HTMLElement {
       cook: () => this._cookHtml(d),
       settings: () => this._settingsHtml(d),
     };
+    // The same item sheet drawn again (a price came in): keep what is being typed. Other dialogs keep their own draft.
+    const drafts = d.kind === "hoard-detail" && this._drawnDialog === d ? this._captureDrafts(host) : [];
+    this._drawnDialog = d;
     const inner = renderers[d.kind] ? renderers[d.kind]() : html``;
     const frame = { "scan-part": ["sheet-wrap", "sheet"], "hoard-scan": ["sheet-wrap", "sheet"], cook: ["cook-wrap", "cook"], settings: ["", "settings"] }[d.kind] || ["", ""];
     setHTML(
@@ -6623,6 +6749,7 @@ class TaskDragonCard extends HTMLElement {
     if (d.kind === "maint-qr") this._mMountQr();
     if (d.kind === "cook") this._cookMounted(d);
     if (d.kind === "hoard-detail") this._hHydrate(host);
+    this._restoreDrafts(host, drafts);
     const first = host.querySelector("[autofocus]");
     if (first) setTimeout(() => first.focus(), 30);
   }
@@ -6712,7 +6839,7 @@ class TaskDragonCard extends HTMLElement {
         <label class="full">Notes (Markdown)<textarea name="description" maxlength="20000">${t.description || ""}</textarea></label>
         ${t.uid
           ? html`<div class="full"><div class="section-head">Checklist</div>${this._subtasksHtml(t, "dlg")}</div>`
-          : html`<label class="full">Checklist (one item per line)<textarea name="subtasks" placeholder="Buy screws&#10;Mark studs"></textarea></label>`}
+          : html`<label class="full">Checklist (one item per line)<textarea name="subtasks" placeholder="Buy screws&#10;Mark studs">${(d.checklist || []).join("\n")}</textarea></label>`}
         ${t.uid ? html`<div class="full history-block">${this._historyHtml(d.history)}</div>` : ""}
       </div>
       <div class="dialog-actions">
@@ -6792,8 +6919,10 @@ class TaskDragonCard extends HTMLElement {
     const parts = Object.fromEntries(t.recurrence_rule.split(";").map((p) => p.split("=")));
     const keys = Object.keys(parts).filter((k) => k !== "FREQ");
     if (parts.FREQ === "DAILY" && !keys.length) return { ...out, kind: "daily" };
-    if (parts.FREQ === "WEEKLY" && keys.every((k) => k === "BYDAY")) return { ...out, kind: "weekly", days: (parts.BYDAY || "").split(",").filter(Boolean) };
-    if (parts.FREQ === "MONTHLY" && keys.every((k) => k === "BYMONTHDAY")) return { ...out, kind: "monthly", monthday: parts.BYMONTHDAY || out.monthday };
+    const days = (parts.BYDAY || "").split(",").filter(Boolean);
+    if (parts.FREQ === "WEEKLY" && keys.every((k) => k === "BYDAY") && days.every((day) => WEEKDAYS.some(([code]) => code === day))) return { ...out, kind: "weekly", days };
+    // The form has room for one day of the month; "the 1st and 15th" or a plain "monthly" keep their rule as it is.
+    if (parts.FREQ === "MONTHLY" && keys.length === 1 && /^\d{1,2}$/.test(parts.BYMONTHDAY || "")) return { ...out, kind: "monthly", monthday: parts.BYMONTHDAY };
     return { ...out, kind: "custom" };
   }
 
@@ -7180,7 +7309,7 @@ class TaskDragonCard extends HTMLElement {
 
   _fail(err) {
     console.error("TaskDragon:", err);
-    this._showToast(err?.message || String(err));
+    this._showToast(asError(err).message);
   }
 
   /** An undo callback for a server-side undo token (or nothing when there is none). */
@@ -8471,7 +8600,24 @@ class TaskDragonCard extends HTMLElement {
       this._ui.sectionMenu = null;
       this._renderBody();
     }
-    this._handleAction(action, target, event).catch((err) => console.debug("TaskDragon action failed", err));
+    this._once(action, target, () => this._handleAction(action, target, event)).catch((err) => console.debug("TaskDragon action failed", err));
+  }
+
+  /** Run a button's action, unless it saves something and was just tapped. */
+  async _once(action, el, run) {
+    if (!ONCE_ACTIONS.has(action)) return run();
+    const held = (this._held ||= new Map());
+    const key = JSON.stringify([action, { ...el.dataset }]);
+    const hold = { dialog: this._dialog };
+    if (held.has(key) && held.get(key).dialog === hold.dialog) return undefined;
+    held.set(key, hold);
+    el.setAttribute("aria-busy", "true");
+    try {
+      return await run();
+    } finally {
+      el.removeAttribute("aria-busy");
+      setTimeout(() => held.get(key) === hold && held.delete(key), ONCE_HOLD_MS);
+    }
   }
 
   async _handleAction(action, el, event) {
@@ -8903,7 +9049,7 @@ class TaskDragonCard extends HTMLElement {
       [data.seasoningInput !== undefined, () => this._seasoningAdd(el)],
       [data.scanManual !== undefined, () => this._scanManual()],
       [data.hoardInput || data.hurl || data.hrecord || data.hsel, () => this._hoardKey(el)],
-      [data.scanQty !== undefined, () => this._scanAction("s-restock-custom", el)],
+      [data.scanQty !== undefined, () => this._once("s-restock-custom", el, () => this._scanAction("s-restock-custom", el))],
       [data.quickInput, () => this._quickAdd(data.quickInput)],
       [data.sectionInput !== undefined && data.plan, () => this._sectionTaskAdd(el)],
       [data.newSection, () => this._sectionAdd(data.newSection)],
@@ -8913,7 +9059,7 @@ class TaskDragonCard extends HTMLElement {
     const match = handlers.find(([when]) => when);
     if (!match) return;
     event.preventDefault();
-    match[1]();
+    Promise.resolve(match[1]()).catch((err) => console.debug("TaskDragon action failed", err));
   }
 
   _onInput(event) {
@@ -8959,6 +9105,7 @@ class TaskDragonCard extends HTMLElement {
       // Re-render with the new plan's fields (shopping vs. maintenance) while keeping typed values.
       const draft = this._readTaskForm();
       this._dialog.task = { ...this._dialog.task, ...draft.task, plan_id: el.value, section_id: null, trip_id: null };
+      this._dialog.checklist = draft.subtasks;
       this._renderDialog();
     }
   }
@@ -9138,17 +9285,22 @@ class TaskDragonCard extends HTMLElement {
     }
     if (task.status === "snoozed") delete task.status;
     const payload = { ...task };
-    if (d.task.uid) payload.uid = d.task.uid;
+    if (d.task.uid || d.savedUid) payload.uid = d.task.uid || d.savedUid;
     else payload.dedupe = true;
+    const left = [...subtasks];
     try {
       const saved = await this._store.call({ type: "taskdragon/save_task", task: payload });
-      for (const summary of subtasks) {
-        await this._store.call({ type: "taskdragon/save_task", task: { parent_uid: saved.uid, summary } });
+      d.savedUid = saved.uid; // if a checklist line fails, saving again goes on with this task
+      while (left.length) {
+        await this._store.call({ type: "taskdragon/save_task", task: { parent_uid: saved.uid, summary: left[0] } });
+        left.shift();
       }
       this._closeDialog();
       const planName = this._idx.plans.get(saved.plan_id)?.name || "";
       this._showToast(d.promoting ? `Moved to ${planName} · repeats ${saved.recurrence_label || ""}`.trim() : d.task.uid ? "Saved" : `Added ${saved.summary}`);
     } catch (err) {
+      const lines = this._dialog === d && this.shadowRoot.querySelector('.task-form [name="subtasks"]');
+      if (lines && left.length < subtasks.length) lines.value = left.join("\n");
       this._fail(err);
     }
   }
@@ -9174,9 +9326,8 @@ class TaskDragonCard extends HTMLElement {
   async _addSubtask(parentUid, input) {
     const summary = input.value.trim();
     if (!summary) return;
-    input.value = "";
     this._ui.expanded.add(parentUid);
-    await this._call({ type: "taskdragon/save_task", task: { parent_uid: parentUid, summary } });
+    await this._sendTyped([input], () => this._call({ type: "taskdragon/save_task", task: { parent_uid: parentUid, summary } }));
   }
 
   async _snooze(message) {
@@ -9205,8 +9356,7 @@ class TaskDragonCard extends HTMLElement {
         summary = prefix[2].trim();
       }
     }
-    input.value = "";
-    const task = await this._call({ type: "taskdragon/save_task", task: { plan_id: planId, summary, section_id: sectionId } });
+    const task = await this._sendTyped([input], () => this._call({ type: "taskdragon/save_task", task: { plan_id: planId, summary, section_id: sectionId } }));
     const where = this._idx.sections.get(planId)?.find((s) => s.id === sectionId)?.name || "Inbox";
     this._showToast(`Added to ${where}`, () => this._call({ type: "taskdragon/delete_tasks", uids: [task.uid] }));
   }
@@ -9214,16 +9364,14 @@ class TaskDragonCard extends HTMLElement {
   async _sectionTaskAdd(input) {
     const summary = input.value.trim();
     if (!summary) return;
-    input.value = "";
-    await this._call({ type: "taskdragon/save_task", task: { plan_id: input.dataset.plan, summary, section_id: input.dataset.sectionInput || null } });
+    await this._sendTyped([input], () => this._call({ type: "taskdragon/save_task", task: { plan_id: input.dataset.plan, summary, section_id: input.dataset.sectionInput || null } }));
   }
 
   async _sectionAdd(planId) {
     const input = [...this.shadowRoot.querySelectorAll("[data-new-section]")].find((n) => n.dataset.newSection === planId);
     const name = input?.value.trim();
     if (!name) return;
-    input.value = "";
-    await this._call({ type: "taskdragon/save_section", section: { plan_id: planId, name } });
+    await this._sendTyped([input], () => this._call({ type: "taskdragon/save_section", section: { plan_id: planId, name } }));
     this._showToast(`Section “${name}” added`);
   }
 
@@ -9311,8 +9459,8 @@ class TaskDragonCard extends HTMLElement {
       category = prefix[1].trim();
       summary = prefix[2].trim();
     }
-    input.value = category ? `${category}: ` : "";
-    await this._call({ type: "taskdragon/save_task", task: { plan_id: planId, trip_id: tripId || null, summary, category } });
+    const send = () => this._call({ type: "taskdragon/save_task", task: { plan_id: planId, trip_id: tripId || null, summary, category } });
+    await this._sendTyped([input], send, category ? `${category}: ` : "");
   }
 
   /* Brain dump & voice */
@@ -9334,7 +9482,12 @@ class TaskDragonCard extends HTMLElement {
       }
       const planName = (id) => this._idx.plans.get(id)?.name || "";
       const summary = ok.map((r) => `${r.summary}${planName(r.plan_id) ? ` → ${planName(r.plan_id)}` : ""}`).join(", ");
-      const created = ok.filter((r) => !r.merged).map((r) => r.uid);
+      const created = ok.filter((r) => !r.merged && r.uid).map((r) => r.uid);
+      if (!ok.length) {
+        input.value = text;
+        this._showToast(`Couldn't add that: ${failed[0].error}`);
+        return;
+      }
       this._showToast(
         `${res.engine === "llm" ? "🤖 " : ""}Added ${summary}${failed.length ? ` (${failed.length} failed)` : ""}`,
         created.length ? () => this._call({ type: "taskdragon/delete_tasks", uids: created }) : null,
@@ -9392,8 +9545,7 @@ class TaskDragonCard extends HTMLElement {
     const input = this.shadowRoot.querySelector(`[data-shop-input="${CSS.escape(planId)}"]`);
     const text = input?.value.trim();
     if (!text) return;
-    input.value = "";
-    const res = await this._call({ type: "taskdragon/add_shopping_item", plan_id: planId, text });
+    const res = await this._sendTyped([input], () => this._call({ type: "taskdragon/add_shopping_item", plan_id: planId, text }));
     if (this._ui.showHistory) this._loadHistory(planId);
     this._showToast(
       res.merged ? `Merged into ${res.task.summary}${res.task.quantity ? ` (${res.task.quantity})` : ""}` : `Added ${res.task.summary} · ${res.task.category}`,
@@ -9416,18 +9568,15 @@ class TaskDragonCard extends HTMLElement {
     const name = nameEl?.value.trim();
     if (!name) return;
     const quantity = qtyEl?.value.trim() || null;
-    nameEl.value = "";
-    if (qtyEl) qtyEl.value = "";
     this._ui.showDone.add(`bom-${planId}`);
-    await this._call({ type: "taskdragon/save_bom_item", item: { plan_id: planId, name, quantity } });
+    await this._sendTyped([nameEl, qtyEl], () => this._call({ type: "taskdragon/save_bom_item", item: { plan_id: planId, name, quantity } }));
   }
 
   async _pantryAdd(planId) {
     const input = this.shadowRoot.querySelector(`[data-pantry-input="${CSS.escape(planId)}"]`);
     const name = input?.value.trim();
     if (!name) return;
-    input.value = "";
-    await this._call({ type: "taskdragon/save_pantry_item", item: { plan_id: planId, name } });
+    await this._sendTyped([input], () => this._call({ type: "taskdragon/save_pantry_item", item: { plan_id: planId, name } }));
   }
 
   async _pantryState(itemId, state) {
@@ -9509,13 +9658,14 @@ class TaskDragonCard extends HTMLElement {
     const uids = [...this._ui.selected];
     if (!uids.length) return;
     if (action === "delete" && !confirm(`Delete ${uids.length} task(s)?`)) return;
+    const open = uids.filter((uid) => this._idx.tasks.get(uid)?.status !== "completed"); // Undo leaves alone what was done already
     const res = await this._call({ type: "taskdragon/bulk_action", uids, action, value });
     this._ui.selected.clear();
     this._renderBulkBar();
     if (action === "delete") {
       this._showToast(`Deleted ${res.count}`, this._undoWith(res.undo));
     } else if (action === "complete") {
-      this._showToast(`Completed ${res.count}`, () => this._call({ type: "taskdragon/bulk_action", uids, action: "uncomplete" }));
+      this._showToast(`Completed ${res.count}`, open.length ? () => this._call({ type: "taskdragon/bulk_action", uids: open, action: "uncomplete" }) : null);
     } else {
       this._showToast(`Updated ${res.count}`);
     }
@@ -9867,6 +10017,10 @@ class TaskDragonCardEditor extends HTMLElement {
     const plans = [...this.shadowRoot.querySelectorAll("[data-plan]:checked")].map((el) => el.dataset.plan);
     if (plans.length) config.plans = plans;
     else delete config.plans;
+    if (!this._plans?.length) {
+      // The categories haven't loaded yet, so the form can't show which were picked: keep them.
+      for (const key of ["plan", "plans"]) if (this._config[key] !== undefined) config[key] = this._config[key];
+    }
     this._config = config;
     this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
   }

@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.6.9 (2026-12-31)
+
+Fixes for twenty bugs found in a second review. No database changes.
+
+**Adding things**
+
+- **Brain Dump keeps dates and times.** *Add dentist appointment tomorrow at 3* used to lose the day. It now also understands *every Tuesday*, *the 1st of every month*, *1.5 hours* (it read 5) and the curly apostrophes iPhones type.
+- **Brain Dump splits and reads names better.** *Milk and water*, *Dr. Smith* and *M&Ms* come out right, *add milk to groceries* adds Milk instead of "Milk to groceries", *Declutter 2 closets* is no longer a date in December, and *Remind Sam to…* gives the task to Sam with a capital R too.
+- **A second tap while something is being saved is ignored.** On a slow connection it used to add recipe groceries, scanned parts, tasks, trips and categories twice, and log maintenance twice.
+- **Typed text isn't lost.** It comes back when saving fails, and stays when something else on the card updates. A lost connection now says so instead of *[object Object]*.
+- **Changing the list on a new task keeps its checklist.**
+- **A wishlist link that's refused** no longer empties the form after the item was already added. The item opens so you can try another link.
+
+**Meals**
+
+- **A dinner you remove or move in Mealie** doesn't leave a leftovers task behind, and a note like *Eating out* isn't something to cook.
+- **Prep and cook tasks you edit or delete stay that way.** The next sync used to put them back.
+- **Planning a meal** adds its groceries only once Mealie has saved the meal, so trying again doesn't double them.
+- **Tags that describe a recipe** (*Under 30 min*) don't turn into prep steps, and a pork stew with chicken broth tells you to thaw the pork.
+
+**Maintenance, scanning and prices**
+
+- **Saving a chore keeps its repeat.** *The 1st and 15th* turned into only the 1st.
+- **Small UPC-E barcodes can be linked** and are found again, whichever way the phone reads them.
+- **Undoing a scanned part or a completed maintenance task** also takes the part off the shopping list, and leaves stock you changed in the meantime alone.
+- **Price tracking** skips used and related items, and reads *$1,299 00* as $1,299.00.
+- **The maintenance calendar** shows the right dates for tasks due on the 29th, 30th or 31st, and as far ahead as you look.
+- **Printed service records** continue long notes on the next page, and wrap long names.
+
+**Settings**
+
+- **Settings can be saved while Mealie is offline.** Only a new address or token is checked. Emptied text boxes now stay empty.
+- The card's visual editor keeps the chosen categories if you change something before the list has loaded.
+
 ## 1.6.8 (2026-12-30)
 
 - **Who did what.** A new view in the **⋮** menu shows what each person finished in a week or a month: how many, their share, roughly how much time it took and what they did most. Arrows take you back to earlier weeks and months. It counts chores, to-dos, projects and maintenance on household lists, for whoever ticked them off. A checklist counts once, with its task. Private lists, wishlists, shopping and packing are never included.

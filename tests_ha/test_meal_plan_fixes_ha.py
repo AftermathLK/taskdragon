@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
-
 from homeassistant.util import dt as dt_util
+from test_mealie_sync import ORZO_ID, FakeMealie, mealie_entry  # noqa: F401
 
 from custom_components.taskdragon.mealie_client import MealieError
 from custom_components.taskdragon.planner import Actor
 
-from test_mealie_sync import ORZO_ID, FakeMealie, mealie_entry  # noqa: F401
-
 ALEX = Actor(user_id="u-alex", user_name="Alex", person="person.alex", is_admin=True)
-MORNING = datetime(2027, 1, 12, 9, 0)
+MORNING = datetime(date.today().year + 1, 1, 12, 9, 0)  # a frozen clock has to be ahead of the real one
+TOMORROW = (MORNING + timedelta(days=1)).date().isoformat()
 SOURCES = ("mealie_prep", "mealie_cook", "leftover")
 
 
@@ -168,9 +167,9 @@ async def test_failed_meal_plan_adds_no_groceries(hass, mealie_entry) -> None:  
     groceries = await coordinator.planner.grocery_plan()
     mealie.async_create_mealplan = refuse
     with pytest.raises(MealieError):
-        await coordinator.recipes.plan_meal("orzo", "2027-01-13", ALEX, add_ingredients=True)
+        await coordinator.recipes.plan_meal("orzo", TOMORROW, ALEX, add_ingredients=True)
     assert await coordinator.db.list_tasks(groceries["id"]) == []
     mealie.async_create_mealplan = working
-    await coordinator.recipes.plan_meal("orzo", "2027-01-13", ALEX, add_ingredients=True)
+    await coordinator.recipes.plan_meal("orzo", TOMORROW, ALEX, add_ingredients=True)
     await hass.async_block_till_done(wait_background_tasks=True)
     assert [(t["summary"], t["quantity"]) for t in await coordinator.db.list_tasks(groceries["id"])] == [("Orzo", "2 cup")]

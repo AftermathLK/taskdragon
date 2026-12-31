@@ -547,7 +547,7 @@ def extract_repeat(text: str) -> tuple[str, _Repeat | None]:
     every = r"\b(?:every|each)\s+(?:single\s+)?"
     part = rf"(?:\s+(?P<part>{_PART_ALT})\b)?"
     attempts = (
-        (rf"\b(?:on\s+)?the\s+(?P<dom>\d{{1,2}})(?:st|nd|rd|th)\s+(?:day\s+)?(?:of\s+)?(?:every|each|the)\s+month\b", "dom"),
+        (r"\b(?:on\s+)?the\s+(?P<dom>\d{1,2})(?:st|nd|rd|th)\s+(?:day\s+)?(?:of\s+)?(?:every|each|the)\s+month\b", "dom"),
         (rf"{every}month\s+on\s+the\s+(?P<dom>\d{{1,2}})(?:st|nd|rd|th)\b", "dom"),
         (rf"{every}other\s+(?P<unit>day|week|month|year)\b", "other"),
         (rf"{every}other\s+(?P<days>{_DAY_LIST}){part}", "other_days"),
@@ -822,8 +822,11 @@ def _named_items(items: str, plan: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [{"type": kind, "name": clean_name(item), "plan_id": plan.get("id")} for item in split_items(items) if clean_name(item)]
 
 
-def _spell_out_list(clause: str) -> str:
-    """"to my wishlist" and "add rice to the pantry" -> "... wish list", "... pantry list"."""
+def _spell_out_list(clause: str, ctx: BrainDumpContext) -> str:
+    """"to my wishlist", "add rice to the pantry" and "add milk to groceries" -> "... wish list", "... pantry list", "... groceries list"."""
+    shops = {"groceries", "grocery", "shopping"} | {str(p.get("name", "")).strip().lower() for p in ctx.plans if p.get("archetype") == ARCHETYPE_SHOPPING}
+    names = "|".join(re.escape(name) for name in sorted(shops, key=len, reverse=True) if name and not name.endswith("list"))
+    clause = re.sub(rf"^((?:please\s+)?(?:add|put)\s.+?\s(?:to|on|onto)\s+(?:(?:the|my|our)\s+)?(?:{names}))$", r"\1 list", clause, flags=re.IGNORECASE)
     clause = re.sub(r"\b(to|on|onto|in)\s+((?:the|my|our)\s+)?wishlist$", r"\1 \2wish list", clause, flags=re.IGNORECASE)
     return re.sub(r"^((?:please\s+)?add\s.+\sto\s+(?:the|my|our)\s+pantry)$", r"\1 list", clause, flags=re.IGNORECASE)
 
@@ -843,7 +846,7 @@ def parse_with_rules(text: str, ctx: BrainDumpContext) -> list[dict[str, Any]]:
         clause = clause.strip()
         # "... to the chores list tomorrow": the day can come after the list.
         body, day = _trailing_when(clause, ctx)
-        clause, body = _spell_out_list(clause), _spell_out_list(body)
+        clause, body = _spell_out_list(clause, ctx), _spell_out_list(body, ctx)
         todo = _TODO_LIST_RE.match(clause) or _TODO_LIST_RE.match(body)
         if todo:
             add_task(todo.group("task") if todo.string == clause else f"{todo.group('task')} {day}")

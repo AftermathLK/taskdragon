@@ -359,7 +359,7 @@ _PRICED_RE = re.compile(
 )
 _ANY_AMOUNT_RE = re.compile(rf"(?<![\d.,])(?P<any>{_AMOUNT})(?!\d|\s*%)")
 # "$1,299 00": the cents in an element of their own.
-_CENTS_APART_RE = re.compile(rf"^\D*(?P<whole>\d{{1,3}}(?:[.,]\d{{3}})+|\d+)\s+(?P<cents>\d{{2}})\s*(?:[$€£]\s*)?$")
+_CENTS_APART_RE = re.compile(r"^\D*(?P<whole>\d{1,3}(?:[.,]\d{3})+|\d+)\s+(?P<cents>\d{2})\s*(?:[$€£]\s*)?$")
 _NOT_THE_PRICE_BEFORE = re.compile(r"\b(?:was|were|list(?: price)?|reg(?:ular(?:ly)?)?|msrp|rrp|orig(?:inal(?:ly)?)?|save[sd]?|saving|before|compare at)\b[\s.:]*$", re.IGNORECASE)
 _NOT_THE_PRICE_AFTER = re.compile(r"^\s*(?:off|savings?|discount|rebate|coupon|gift card)\b", re.IGNORECASE)
 _CURRENCY_SIGNS = {"$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY", "₹": "INR", "₩": "KRW"}

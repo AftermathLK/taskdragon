@@ -6,7 +6,6 @@ from datetime import datetime
 
 import pytest
 from conftest import TZ
-
 from taskdragon.brain_dump import (
     BrainDumpContext,
     async_parse,
@@ -248,6 +247,27 @@ def test_time_estimates(text: str, summary: str, minutes: int, ctx: BrainDumpCon
 def test_repeats(text: str, summary: str, rule: str, due: str | None, ctx: BrainDumpContext) -> None:
     [action] = parse_with_rules(text, ctx)
     assert (action["summary"], action["recurrence_rule"], action["due_date"]) == (summary, rule, due)
+
+
+@pytest.mark.parametrize(
+    ("text", "names", "plan"),
+    [
+        ("add milk to groceries", ["Milk"], "groc"),
+        ("Add milk, eggs and bread to Groceries", ["Milk", "Eggs", "Bread"], "groc"),
+        ("add milk and bread to the groceries tomorrow", ["Milk", "Bread"], "groc"),
+        ("put milk on the shopping list", ["Milk"], "groc"),
+        ("add nails and glue to hardware", ["Nails", "Glue"], "hw"),
+    ],
+)
+def test_list_named_without_the_word_list(ctx: BrainDumpContext, text: str, names: list[str], plan: str) -> None:
+    actions = parse_with_rules(text, ctx)
+    assert [(a["type"], a["name"], a["plan_id"]) for a in actions] == [("shopping", name, plan) for name in names]
+
+
+def test_readme_example(ctx: BrainDumpContext) -> None:
+    call, milk = parse_with_rules("call the dentist tomorrow and add milk to groceries", ctx)
+    assert (call["type"], call["summary"], call["due_date"]) == ("task", "Call the dentist", "2026-10-28")
+    assert (milk["type"], milk["name"], milk["plan_id"]) == ("shopping", "Milk", "groc")
 
 
 def test_shopping_with_a_day(ctx: BrainDumpContext) -> None:

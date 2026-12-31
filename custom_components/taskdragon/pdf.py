@@ -7,6 +7,7 @@ Home Assistant. Text that can't be encoded in Windows-1252 becomes "?".
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -24,8 +25,20 @@ _WIDTHS = (
 )
 
 
+# The wider signs outside ASCII; accented letters are as wide as the plain ones.
+_WIDE = {"\u2014": 1000, "\u2026": 1000, "\u2122": 1000, "\u2030": 1000, "\u00c6": 1000, "\u0152": 1000, "\u00bc": 834, "\u00bd": 834, "\u00be": 834}
+
+
+def _char_width(ch: str) -> int:
+    if not 32 <= ord(ch) <= 126:
+        if ch in _WIDE:
+            return _WIDE[ch]
+        ch = unicodedata.normalize("NFD", ch)[0]
+    return _WIDTHS[ord(ch) - 32] if 32 <= ord(ch) <= 126 else 556
+
+
 def text_width(text: str, size: float, bold: bool = False) -> float:
-    total = sum(_WIDTHS[ord(ch) - 32] if 32 <= ord(ch) <= 126 else 556 for ch in text)
+    total = sum(_char_width(ch) for ch in text)
     return total * size / 1000 * (1.06 if bold else 1.0)
 
 
@@ -92,6 +105,7 @@ def render_table_document(
 ) -> bytes:
     """Lay out a titled, paginated table and return the PDF bytes."""
     size, leading, head_size = 8.5, 11.0, 8.5
+    full_width, bottom, fresh_top = PAGE_W - 2 * MARGIN, MARGIN + 30, PAGE_H - MARGIN - 10
     pages: list[_Page] = []
     page = _Page()
     y = PAGE_H - MARGIN
@@ -104,35 +118,48 @@ def render_table_document(
             x += column.width
         return top - leading - 6
 
-    page.text(MARGIN, y - 18, title, 18, bold=True)
-    y -= 34
-    for line in subtitle_lines:
+    for line in wrap(title, full_width, 18, bold=True)[:6]:
+        page.text(MARGIN, y - 18, line, 18, bold=True)
+        y -= 21
+    y -= 13
+    for line in (part for text in subtitle_lines for part in wrap(text, full_width, 10)):
         page.text(MARGIN, y, line, 10, gray=0.3)
         y -= 14
     y -= 8
     y = table_header(page, y)
+    fresh_y = fresh_top - leading - 6  # the first line under the header of a new page
     for row in rows:
         cells = [wrap(value, column.width - 8, size) for value, column in zip(row, columns)]
-        height = max(len(cell) for cell in cells) * leading + 4
-        if y - height < MARGIN + 30:
-            pages.append(page)
-            page = _Page()
-            y = table_header(page, PAGE_H - MARGIN - 10)
-        x = MARGIN + 4
-        for cell, column in zip(cells, columns):
-            line_y = y
-            for text in cell:
-                offset = column.width - 8 - text_width(text, size) if column.align == "right" else 0
-                page.text(x + offset, line_y, text, size)
-                line_y -= leading
-            x += column.width
-        y -= height
+        lines = max(len(cell) for cell in cells)
+        done = 0
+        while done < lines:
+            room = int((y - bottom - 4) // leading)
+            left = lines - done
+            # A row stays whole when a page can hold it; a longer one fills the page and goes on over the next.
+            if room < left and y < fresh_y and (room < 3 or left <= int((fresh_y - bottom - 4) // leading)):
+                pages.append(page)
+                page = _Page()
+                y = table_header(page, fresh_top)
+                continue
+            part = min(room, left)
+            x = MARGIN + 4
+            for cell, column in zip(cells, columns):
+                line_y = y
+                for text in cell[done : done + part]:
+                    offset = column.width - 8 - text_width(text, size) if column.align == "right" else 0
+                    page.text(x + offset, line_y, text, size)
+                    line_y -= leading
+                x += column.width
+            y -= part * leading + 4
+            done += part
         page.line(MARGIN, y + leading - 2, PAGE_W - MARGIN, y + leading - 2)
     if y < MARGIN + 40:
         pages.append(page)
         page = _Page()
-        y = PAGE_H - MARGIN - 10
-    page.text(MARGIN, y - 6, footer_line, 10, bold=True)
+        y = fresh_top
+    for line in wrap(footer_line, full_width, 10, bold=True)[:2]:
+        page.text(MARGIN, y - 6, line, 10, bold=True)
+        y -= 13
     pages.append(page)
 
     for number, target in enumerate(pages, start=1):
