@@ -8,7 +8,7 @@ can be unit tested without a Home Assistant installation.
 from __future__ import annotations
 
 DOMAIN = "taskdragon"
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 
 DB_FILENAME = "taskdragon.db"
 
@@ -384,3 +384,7 @@ RENEWAL_ACTIVE = "active"
 RENEWAL_CANCELLED = "cancelled"
 RENEWAL_EXPIRED = "expired"  # a warranty that ran out
 EVENT_RENEWAL_DUE = "taskdragon_renewal_due"
+
+# Points and rewards
+EVENT_REWARD_REQUESTED = "taskdragon_reward_requested"
+EVENT_REWARD_REDEEMED = "taskdragon_reward_redeemed"

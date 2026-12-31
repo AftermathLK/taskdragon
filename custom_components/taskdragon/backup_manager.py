@@ -86,6 +86,8 @@ PERSON_FIELDS = (
     ("hoard_items", "gift_for_person_id"),
     ("renewals", "assigned_to"),
     ("renewal_events", "person_entity_id"),
+    ("rewards", "people"),
+    ("point_entries", "person_entity_id"),
 )
 SECRET_NAME_RE = re.compile(r"^[a-z0-9_.-]{1,64}$")
 MAX_SECRET_BYTES = 4096
@@ -455,7 +457,7 @@ class BackupManager:
         by_user = {p["user_id"]: p for p in people if p.get("user_id")}
         names: dict[str, str] = {}
         referenced: set[str] = set()
-        for table in ("completion_logs", "maint_events", "renewal_events"):
+        for table in ("completion_logs", "maint_events", "renewal_events", "point_entries"):
             for row in rows(table):
                 if row.get("user_id"):
                     referenced.add(row["user_id"])

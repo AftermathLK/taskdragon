@@ -165,7 +165,7 @@ async def test_earlier_completions_get_their_minutes_and_checklists(tmp_path, mo
     db = database.TaskDragonDB(path)
     await db.async_open()
     try:
-        assert await db.schema_version() == 11
+        assert await db.schema_version() == 12
         rows = await db.finished_tasks(["p"], "2026-10-27", "2026-10-28")
         assert [(row["summary"], row["minutes"]) for row in rows] == [("t", 25), ("gone", None)]
         assert await db.finished_tasks([], "2026", "2027") == await db.finished_maintenance([], "2026", "2027") == []

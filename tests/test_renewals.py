@@ -531,13 +531,15 @@ async def test_an_older_database_gets_the_tables(tmp_path) -> None:
     conn = sqlite3.connect(path)
     for table in ("renewal_documents", "renewal_events", "renewals"):
         conn.execute(f"DROP TABLE {table}")
+    for table in ("tasks", "maint_tasks"):  # from the version after
+        conn.execute(f"ALTER TABLE {table} DROP COLUMN points")
     conn.execute("PRAGMA user_version = 10")
     conn.commit()
     conn.close()
     db = TaskDragonDB(path)
     await db.async_open()
     try:
-        assert await db.schema_version() == 11 and [p["name"] for p in await db.list_plans()] == ["Chores"]
+        assert await db.schema_version() == 12 and [p["name"] for p in await db.list_plans()] == ["Chores"]
         assert await db.rows(RENEWALS) == [] and (await db.counts())["renewals"] == 0
     finally:
         await db.async_close()

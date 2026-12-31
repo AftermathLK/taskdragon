@@ -65,6 +65,7 @@ from .coordinator import TaskDragonCoordinator
 from .household_stats import who_did_what
 from .mealie_client import MealieError
 from .planner import Actor, PlannerError
+from .points import MAX_TASK_POINTS
 from .timeutil import parse_date
 
 _LOGGER = logging.getLogger(__name__)
@@ -154,6 +155,7 @@ TASK_FIELDS: dict[Any, Any] = {
     vol.Optional("remind_target"): vol.Any(None, _text(140)),
     vol.Optional("remind_time"): vol.Any(None, _text(12)),
     vol.Optional("remind_days_before"): vol.Any(None, vol.All(vol.Coerce(int), vol.Range(min=1, max=365))),
+    vol.Optional("points"): vol.Any(None, vol.All(vol.Coerce(int), vol.Range(min=0, max=MAX_TASK_POINTS))),
 }
 TASK_SCHEMA = vol.Schema(
     {
@@ -252,8 +254,9 @@ def async_register(hass: HomeAssistant) -> None:
     from .hoard_ws import COMMANDS as HOARD_COMMANDS
     from .maintenance_ws import COMMANDS as MAINTENANCE_COMMANDS
     from .renewal_ws import COMMANDS as RENEWAL_COMMANDS
+    from .rewards_ws import COMMANDS as REWARD_COMMANDS
 
-    for command in (*MAINTENANCE_COMMANDS, *BARCODE_COMMANDS, *BACKUP_COMMANDS, *HOARD_COMMANDS, *RENEWAL_COMMANDS):
+    for command in (*MAINTENANCE_COMMANDS, *BARCODE_COMMANDS, *BACKUP_COMMANDS, *HOARD_COMMANDS, *RENEWAL_COMMANDS, *REWARD_COMMANDS):
         websocket_api.async_register_command(hass, command)
 
 
@@ -342,11 +345,16 @@ async def ws_undo(hass, connection, msg, coordinator, actor):
 
 
 @_command(
-    {vol.Required("type"): "taskdragon/set_completed", vol.Required("uid"): ID, vol.Required("completed"): bool},
+    {
+        vol.Required("type"): "taskdragon/set_completed",
+        vol.Required("uid"): ID,
+        vol.Required("completed"): bool,
+        vol.Optional("person"): vol.Any(None, _text(255)),
+    },
     guard=lambda m: {"tasks": [m["uid"]]},
 )
 async def ws_set_completed(hass, connection, msg, coordinator, actor):
-    return await coordinator.planner.set_completed(msg["uid"], msg["completed"], actor)
+    return await coordinator.planner.set_completed(msg["uid"], msg["completed"], actor, person=msg.get("person"))
 
 
 @_command(

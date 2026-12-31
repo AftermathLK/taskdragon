@@ -28,6 +28,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import dependencies, recurrence, reminders
+from . import points as pt
 from .const import (
     AISLE_HARDWARE,
     ARCHETYPE_DAILY,
@@ -220,6 +221,7 @@ class Planner:
         self.maintenance: Any = None
         self.hoard: Any = None  # the wishlist & price tracker (hoard.py)
         self.renewals: Any = None  # the renewal tracker (renewal_manager.py)
+        self.rewards: Any = None  # chore points and rewards (rewards_manager.py)
         # Whether ``actor`` may send reminders to a ``notify.*`` target (wired to Home Assistant by the coordinator).
         self.reminder_allowed: Callable[[str, Actor], bool] | None = None
         # Find-or-create of the personal quick list runs one at a time (two tabs open at once).
@@ -236,6 +238,10 @@ class Planner:
 
     def today(self) -> date:
         return logical_today(self.now_local(), self.rollover_hour)
+
+    def household(self) -> list[str]:
+        """The person entities that live here."""
+        return list(self._household()) if self._household is not None else []
 
     def _notify(self, plan_ids: Iterable[str | None]) -> None:
         ids = {pid for pid in plan_ids if pid}
@@ -670,6 +676,7 @@ class Planner:
                         "context_tags": task["context_tags"],
                         "assigned_to": task["assigned_to"],
                         "is_repeatable": task["is_repeatable"],
+                        "points": task["points"],
                         "position": task["position"],
                         "due_date": due.isoformat() if due else None,
                         "source": SOURCE_MANUAL,
@@ -778,6 +785,7 @@ class Planner:
             if self.renewals is not None
             else {},
             "bom": [item for item in await self.db.list_bom() if item["plan_id"] in visible],
+            "rewards": await self.rewards.summary(actor) if self.rewards is not None else {"enabled": False},
             "quick": quick,
             "prefs": await self.get_prefs(actor),
             "user": {"id": actor.user_id, "name": actor.user_name, "is_admin": actor.is_admin or actor.user_id is None},
@@ -1153,9 +1161,18 @@ class Planner:
                 out["remind_time"] = reminders.clean_time(data["remind_time"])
             if "remind_days_before" in data:
                 out["remind_days_before"] = reminders.clean_days_before(data["remind_days_before"])
+            if "points" in data:
+                out["points"] = pt.clean_points(data["points"])
         except ValueError as err:
             raise PlannerError("invalid", str(err)) from err
         return out
+
+    @staticmethod
+    def check_points(points: Any, current: Mapping[str, Any] | None, actor: Actor) -> None:
+        """Only administrators decide what something is worth; anybody can save the rest of the form."""
+        before = (current or {}).get("points")
+        if actor.user_id is not None and not actor.is_admin and (None if points == "" else points) != before:
+            raise PlannerError("unauthorized", "Only administrators can change how many points something is worth")
 
     def _check_reminder(self, fields: dict[str, Any], current: Mapping[str, Any] | None, actor: Actor) -> None:
         """Vet a new reminder target, and start a changed reminder fresh.
@@ -1250,6 +1267,7 @@ class Planner:
         if data.get("parent_uid"):
             parent = await self._require_task(data["parent_uid"])
         plan = await self._require_plan(parent["plan_id"] if parent else data.get("plan_id"))
+        self.check_points(data.get("points"), None, actor)
         if plan["archetype"] == ARCHETYPE_HOARD:
             raise PlannerError("invalid", "Add wishlist items in the Wishlist view")
         if plan["archetype"] == ARCHETYPE_RENEWALS:
@@ -1375,6 +1393,8 @@ class Planner:
             self._apply_initial_due(fields, task)
         self._move_anchor(fields, task)
         self._check_reminder(fields, task, actor)
+        if "points" in fields:
+            self.check_points(fields["points"], task, actor)
         if plan["archetype"] == ARCHETYPE_SHOPPING and fields.get("category") and fields["category"] != task["category"]:
             await self.db.set_history_category(plan["id"], name_key(fields.get("summary") or task["summary"]), fields["category"])
 
@@ -1559,7 +1579,10 @@ class Planner:
         if not person:
             raise PlannerError("no_person", "Your user is not linked to a person entity")
         task = await self._require_task(uid)
-        await self.db.update_task(uid, {"assigned_to": [person]})
+        changes: dict[str, Any] = {"assigned_to": [person]}
+        if not task["assigned_to"]:
+            changes["extra"] = {**(task.get("extra") or {}), pt.CLAIMED: person}
+        await self.db.update_task(uid, changes)
         self._notify([task["plan_id"]])
         return await self._require_task(uid)
 
@@ -1595,18 +1618,36 @@ class Planner:
     # ------------------------------------------------------------------
     # Completion
     # ------------------------------------------------------------------
-    async def set_completed(self, uid: str, completed: bool, actor: Actor = SYSTEM) -> dict[str, Any]:
-        """Complete or re-open a task, running the full pipeline. Returns details for the UI."""
+    async def set_completed(self, uid: str, completed: bool, actor: Actor = SYSTEM, *, person: str | None = None) -> dict[str, Any]:
+        """Complete or re-open a task, running the full pipeline. Returns details for the UI.
+
+        ``person`` is who did it, when that isn't whoever is signed in (a wall tablet, a parent's phone).
+        """
         task = await self._require_task(uid)
         if completed:
-            return await self._complete(task, actor)
+            return await self._complete(task, actor, person)
         return await self._uncomplete(task)
 
-    async def _complete(self, task: dict[str, Any], actor: Actor) -> dict[str, Any]:
+    def done_by(self, task: Mapping[str, Any], plan: Mapping[str, Any], actor: Actor, person: str | None) -> str | None:
+        """Who gets the credit: who was named, else who is signed in.
+
+        Somebody signed in without being a person is a shared screen, so there it's the one person it's assigned to.
+        """
+        if person:
+            if not pt.PERSON_RE.match(person) or person not in self.household():
+                raise PlannerError("invalid", "Pick somebody from the household")
+            return person
+        if actor.person or actor.user_id is None:
+            return actor.person
+        assigned = [p for p in task["assigned_to"] if p in self.household()]
+        return assigned[0] if len(task["assigned_to"]) == 1 and assigned and not plan.get("is_private") else None
+
+    async def _complete(self, task: dict[str, Any], actor: Actor, person: str | None = None) -> dict[str, Any]:
         if task["status"] == STATUS_COMPLETED:
-            return {"task": task, "unblocked": [], "next_due": task["due_date"]}
+            return {"task": task, "unblocked": [], "next_due": task["due_date"], "points": None}
         plans = await self._plans_map()
         plan = plans.get(task["plan_id"], {})
+        done_by = self.done_by(task, plan, actor, person)
         now_iso = to_utc_iso(self.now())
         today = self.today()
         current_due = parse_date(task["due_date"])
@@ -1619,12 +1660,13 @@ class Planner:
             "prev_streak": task["streak"],
             "prev_kanban": task["kanban_column"],
             "prev_early_reminded_for": task["early_reminded_for"],
+            "claimed": extra.pop(pt.CLAIMED, None),  # taking it counts once, not every time it repeats
             "children": [],
         }
         changes: dict[str, Any] = {
             "status": STATUS_COMPLETED,
             "completed_at": now_iso,
-            "completed_by": actor.label,
+            "completed_by": done_by or actor.label,
             "snoozed_until": None,
             "status_before_snooze": None,
             "status_before_block": None,
@@ -1657,6 +1699,9 @@ class Planner:
                 )
                 changes["early_reminded_for"] = reminders.early_already_past({**task, **changes}, self.now(), self.tz, whole_day=True)
 
+        award = await self.rewards.award_for(task, plan, done_by, streak=int(changes.get("streak") or 0)) if self.rewards is not None else None
+        earned: dict[str, Any] | None = None
+
         async with self.db.transaction():
             # Checked again under the writer lock: a second tap, another phone or a reminder
             # button may have completed the task while this call was working out the next date.
@@ -1667,7 +1712,7 @@ class Planner:
             if not already_done:
                 undo["log_id"] = await self.db.tx_log_completion(
                     task,
-                    person_entity_id=actor.person,
+                    person_entity_id=done_by,
                     user_id=actor.user_id,
                     user_name=actor.user_name,
                     completed_at=now_iso,
@@ -1676,14 +1721,17 @@ class Planner:
                     if child["status"] != STATUS_COMPLETED:
                         undo["children"].append({"uid": child["uid"], "status": child["status"]})
                         await self.db.tx_update_task(
-                            child["uid"], {"status": STATUS_COMPLETED, "completed_at": now_iso, "completed_by": actor.label}
+                            child["uid"], {"status": STATUS_COMPLETED, "completed_at": now_iso, "completed_by": done_by or actor.label}
                         )
+                if award is not None and done_by:
+                    earned = await self.rewards.tx_award(award, done_by, task["summary"], task["plan_id"], actor, now_iso)
+                    undo["points_id"] = earned["id"]
                 extra["undo"] = undo
                 changes["extra"] = extra
                 await self.db.tx_update_task(task["uid"], changes)
                 await self.db.tx_delete_snooze_rules(task["uid"])
         if already_done:
-            return {"task": fresh, "unblocked": [], "next_due": fresh["due_date"]}
+            return {"task": fresh, "unblocked": [], "next_due": fresh["due_date"], "points": None}
 
         acquired_plans = await self.db.set_bom_acquired_for_task(task["uid"], True)
         changes_made = await self._resolve_blocking()
@@ -1697,8 +1745,9 @@ class Planner:
                     "uid": task["uid"],
                     "summary": task["summary"],
                     "plan_id": task["plan_id"],
-                    "person": actor.person,
+                    "person": done_by,
                     "user_name": actor.user_name,
+                    "points": earned["points"] if earned else 0,
                     "next_due": next_due.isoformat() if next_due else None,
                     "unblocked": unblocked,
                 },
@@ -1722,7 +1771,7 @@ class Planner:
             if hasattr(result, "__await__"):
                 await result
         self._notify({task["plan_id"], *acquired_plans})
-        return {"task": updated, "unblocked": unblocked, "next_due": next_due.isoformat() if next_due else None}
+        return {"task": updated, "unblocked": unblocked, "next_due": next_due.isoformat() if next_due else None, "points": earned}
 
     async def _uncomplete(self, task: dict[str, Any]) -> dict[str, Any]:
         if task["status"] != STATUS_COMPLETED:
@@ -1734,7 +1783,7 @@ class Planner:
         changes: dict[str, Any] = {"completed_at": None, "completed_by": None, "extra": extra}
         prev_status = STATUS_NEEDS_ACTION
         children_to_restore: list[dict[str, Any]] = []
-        log_to_delete = None
+        log_to_delete = points_to_delete = None
         if undo and undo.get("completed_at") == task["completed_at"]:
             changes["due_date"] = undo.get("prev_due_date")
             changes["due_datetime"] = undo.get("prev_due_datetime")
@@ -1747,6 +1796,9 @@ class Planner:
                 changes["kanban_column"] = undo.get("prev_kanban") or KANBAN_READY
             children_to_restore = list(undo.get("children") or [])
             log_to_delete = undo.get("log_id")
+            points_to_delete = undo.get("points_id")
+            if undo.get("claimed"):
+                extra[pt.CLAIMED] = undo["claimed"]
         elif plan.get("archetype") == ARCHETYPE_PROJECTS and task["parent_uid"] is None:
             changes["kanban_column"] = KANBAN_READY
         if changes.get("kanban_column") == KANBAN_DONE:
@@ -1761,6 +1813,8 @@ class Planner:
                 )
             if log_to_delete:
                 await self.db.tx_delete_log(int(log_to_delete))
+            if points_to_delete:
+                await self.db.tx_delete_points(str(points_to_delete))
         acquired_plans = await self.db.set_bom_acquired_for_task(task["uid"], False)
         if task["source"] == SOURCE_MEALIE_COOK and self.on_cook_reopened is not None:
             result = self.on_cook_reopened(task)

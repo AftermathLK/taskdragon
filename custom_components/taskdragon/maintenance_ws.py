@@ -31,6 +31,7 @@ from .const import (
     TRIGGER_LOGIC,
 )
 from .planner import PlannerError
+from .points import MAX_TASK_POINTS
 from .qr import encode_rows
 from .websocket_api import DATE, ID, IDS, NAME, OPT_ID, OPT_NAME, _command, _text
 
@@ -103,6 +104,7 @@ TASK_SCHEMA = vol.Schema(
         vol.Optional("nfc_tag_id"): vol.Any(None, _text(128)),
         vol.Optional("require_nfc"): bool,
         vol.Optional("notify_target"): vol.Any(None, _text(130)),
+        vol.Optional("points"): vol.Any(None, vol.All(vol.Coerce(int), vol.Range(min=0, max=MAX_TASK_POINTS))),
         vol.Optional("on_complete_action"): vol.Any(
             None,
             vol.Schema(
@@ -220,7 +222,7 @@ async def ws_complete(hass, connection, msg, coordinator, actor):
         completed_at=msg.get("completed_at"),
         salt=msg.get("salt"),
     )
-    return {"event": result["event"], "next_due": result["next_due"], "undo": _undo(coordinator, "maint_completion", result["undo"], actor)}
+    return {"event": result["event"], "next_due": result["next_due"], "points": result["points"], "undo": _undo(coordinator, "maint_completion", result["undo"], actor)}
 
 
 @_command(

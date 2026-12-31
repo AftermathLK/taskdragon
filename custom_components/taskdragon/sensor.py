@@ -115,10 +115,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     def person_sensors(person: str) -> Iterable[SensorEntity]:
         return [PersonTasksSensor(coordinator, person)]
 
+    def point_sensors(person: str) -> Iterable[SensorEntity]:
+        return [PersonPointsSensor(coordinator, person)]
+
     def softener_sensors(object_id: str) -> Iterable[SensorEntity]:
         return [SaltLevelSensor(coordinator, object_id), SaltDaysSensor(coordinator, object_id)]
 
     async_track_keyed_entities(hass, entry, coordinator, async_add_entities, lambda s: s["people"], person_sensors)
+    async_track_keyed_entities(hass, entry, coordinator, async_add_entities, lambda s: s["points"], point_sensors)
     async_track_keyed_entities(hass, entry, coordinator, async_add_entities, lambda s: s["softeners"], softener_sensors)
 
 
@@ -140,29 +144,58 @@ class TaskDragonSensor(StatsEntity, SensorEntity):
         return self.entity_description.attrs_fn(self.stats) if self.stats else None
 
 
-class PersonTasksSensor(StatsEntity, SensorEntity):
-    """Open tasks assigned to one person that are due today or overdue."""
+class _PersonSensor(StatsEntity, SensorEntity):
+    """One number about one person."""
 
-    _attr_icon = "mdi:account-check-outline"
     _attr_state_class = SensorStateClass.MEASUREMENT
+    group = ""  # the part of the household numbers it reads
+    suffix = ""  # name after the person's name
 
     def __init__(self, coordinator: TaskDragonCoordinator, person: str) -> None:
-        super().__init__(coordinator, f"person_{person}_tasks_left")
+        super().__init__(coordinator, f"person_{person}_{self.suffix.replace(' ', '_')}")
         self._person = person
 
     @property
     def name(self) -> str:
         state = self.hass.states.get(self._person) if self.hass else None
         label = (state.attributes.get("friendly_name") if state else None) or self._person.split(".", 1)[-1].replace("_", " ").title()
-        return f"{label} tasks left"
+        return f"{label} {self.suffix}"
 
     @property
     def _entry(self) -> dict[str, Any] | None:
-        return (self.stats or {}).get("people", {}).get(self._person)
+        return (self.stats or {}).get(self.group, {}).get(self._person)
 
     @property
     def available(self) -> bool:
         return self._entry is not None
+
+
+class PersonPointsSensor(_PersonSensor):
+    """How many points one person has. Only there while points are turned on."""
+
+    _attr_icon = "mdi:star-circle-outline"
+    _attr_native_unit_of_measurement = "points"
+    group = "points"
+    suffix = "points"
+
+    @property
+    def native_value(self) -> StateType:
+        return self._entry["points"] if self._entry else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        entry = self._entry
+        if entry is None:
+            return None
+        return {"person": self._person, "earned_last_7_days": entry["recent"], "requests_waiting": entry["waiting"]}
+
+
+class PersonTasksSensor(_PersonSensor):
+    """Open tasks assigned to one person that are due today or overdue."""
+
+    _attr_icon = "mdi:account-check-outline"
+    group = "people"
+    suffix = "tasks left"
 
     @property
     def native_value(self) -> StateType:

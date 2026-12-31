@@ -14,7 +14,7 @@
  * inject markup or script into the dashboard.
  */
 
-const TD_VERSION = "1.7.0";
+const TD_VERSION = "1.8.0";
 
 /* The TaskDragon emblem (an ouroboros dragon) as a Home Assistant icon set, so
  * `taskdragon:dragon` works in the sidebar, in <ha-icon> and in this card. */
@@ -307,7 +307,7 @@ const ONCE_ACTIONS = new Set(
    history-add bom-push claim clear-completed mealie-sync m-complete m-complete-save m-skip m-bulk m-object-save m-task-save m-part-save m-link-save
    m-salt-fill-save m-salt-level m-salt-empty m-save-settings m-apply-rec r-add r-review-save r-plan-save s-use s-restock s-restock-custom s-link-save
    h-save h-section-save h-next h-status h-purchase-save h-record h-url-add h-url-sel h-scan-add h-scan-bought h-scan-gift-save h-settings-save
-   h-deal-promote h-deal-dismiss rn-save rn-renew rn-renew-save rn-keep rn-cancel rn-resume rn-link-add`.split(/\s+/),
+   h-deal-promote h-deal-dismiss w-settings-save w-save w-delete w-redeem w-approve w-decline w-cancel w-void w-adjust-save w-done-by rn-save rn-renew rn-renew-save rn-keep rn-cancel rn-resume rn-link-add`.split(/\s+/),
 );
 const ONCE_HOLD_MS = 800;
 
@@ -1150,6 +1150,56 @@ const RENEWAL_STYLES = `
 `;
 
 /* ------------------------------------------------------------------ */
+/* Points & rewards: constants & styles                                */
+/* ------------------------------------------------------------------ */
+
+/** List types whose tasks can earn points (points.py has the same rule). */
+const POINT_PLANS = new Set(["quick_list", "daily_chores", "projects_diy", "home_maintenance"]);
+const REWARD_ICONS = ["gift-outline", "movie-open-outline", "ice-cream", "gamepad-variant-outline", "cash", "pizza", "weather-night", "bike", "book-open-variant", "party-popper"];
+const DEFAULT_REWARD_ICON = "mdi:gift-outline";
+const points = (n) => `${Number(n).toLocaleString()} ${Math.abs(n) === 1 ? "point" : "points"}`;
+const signed = (n) => (n > 0 ? `+${Number(n).toLocaleString()}` : `−${Math.abs(n).toLocaleString()}`);
+
+const REWARD_STYLES = `
+.rw-chip { display: inline-flex; align-items: center; gap: 4px; border: none; border-radius: 14px; padding: 4px 10px; font: inherit; font-size: .82rem; font-weight: 600; cursor: pointer; background: var(--td-tonal); color: var(--td-on-tonal); white-space: nowrap; }
+.col-head .rw-chip { margin-left: auto; }
+.rw-chip ha-icon, .badge.points ha-icon { --mdc-icon-size: 16px; }
+.icon-btn.waiting { position: relative; }
+.icon-btn.waiting::after { content: ""; position: absolute; top: 8px; right: 8px; width: 9px; height: 9px; border-radius: 50%; background: var(--td-danger); }
+.menu .count { background: var(--td-danger); color: #fff; border-radius: 10px; padding: 0 7px; font-size: .75rem; }
+.rw-people { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
+.rw-person { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 12px 8px; border-radius: var(--td-radius); border: 2px solid transparent; background: var(--td-container); color: var(--td-text); font: inherit; cursor: pointer; min-width: 0; }
+.rw-person.on { border-color: var(--td-accent); }
+.rw-person .big { font-size: 1.5rem; font-weight: 700; line-height: 1.2; }
+.rw-person small { color: var(--td-muted); font-size: .78rem; }
+.rw-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--td-divider); }
+.rw-row:first-of-type { border-top: none; }
+.rw-row > ha-icon { color: var(--td-accent); --mdc-icon-size: 26px; }
+.rw-row .t { font-weight: 600; overflow-wrap: anywhere; }
+.rw-row .lastdone { margin: 0; overflow-wrap: anywhere; }
+.rw-row .side { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.rw-row .foot { grid-column: 2 / -1; }
+.rw-hist { width: 100%; border-collapse: collapse; font-size: .88rem; }
+.rw-hist td { padding: 6px 4px; border-top: 1px solid var(--td-divider); vertical-align: top; }
+.rw-hist td.d { white-space: nowrap; color: var(--td-muted); }
+.rw-hist td.t { overflow-wrap: anywhere; width: 100%; }
+.rw-hist td.r { text-align: right; font-weight: 600; white-space: nowrap; }
+.rw-hist td.x { padding: 0; width: 36px; }
+.rw-hist .plus { color: var(--td-ok); }
+.rw-hist .gone td.t, .rw-hist .gone td.r { text-decoration: line-through; color: var(--td-muted); }
+.rw-hist small { display: block; color: var(--td-muted); }
+.rw-icons { display: flex; flex-wrap: wrap; gap: 6px; }
+.rw-icons label { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 12px; border: 2px solid var(--td-divider); cursor: pointer; }
+.rw-icons label:has(input:checked) { border-color: var(--td-accent); color: var(--td-accent); }
+.rw-icons label:focus-within { outline: 2px solid var(--td-accent); outline-offset: 2px; }
+.rw-icons input { position: absolute; opacity: 0; width: 1px; height: 1px; min-height: 0; }
+.who-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
+.who-pick button { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 16px 8px; border-radius: var(--td-radius); border: none; background: var(--td-container); color: var(--td-text); font: inherit; font-weight: 600; cursor: pointer; }
+.who-row .progress { position: relative; overflow: visible; }
+.who-row .progress .even { position: absolute; top: -3px; bottom: -3px; width: 2px; height: auto; border-radius: 1px; background: var(--td-text); opacity: .55; }
+`;
+
+/* ------------------------------------------------------------------ */
 /* Styles                                                              */
 /* ------------------------------------------------------------------ */
 
@@ -1612,7 +1662,10 @@ class TaskDragonCard extends HTMLElement {
     this._onViewport = () => this._placeMenus(this.shadowRoot);
     this._onLocation = () => {
       // Leaving is announced while the panel is still on screen: keep off other pages' addresses.
-      if (/^\/taskdragon(\/|$)/.test(window.location.pathname)) this._tDeepLink();
+      if (/^\/taskdragon(\/|$)/.test(window.location.pathname)) {
+        this._tDeepLink();
+        this._wDeepLink();
+      }
     };
   }
 
@@ -1704,6 +1757,7 @@ class TaskDragonCard extends HTMLElement {
       this._render();
       this._refreshDialogSubtasks();
       if (!board) return;
+      if (this._dialog?.kind === "rewards") this._wLoad();
       // Anything changed server-side: refresh the open maintenance view too.
       const tab = this._currentTab();
       if (this._idx.plans.get(tab)?.archetype === "home_maintenance" && this._maintData(tab)) this._queueMaintLoad(tab);
@@ -1713,6 +1767,7 @@ class TaskDragonCard extends HTMLElement {
       this._hDeepLink();
       this._rnDeepLink();
       this._tDeepLink();
+      this._wDeepLink();
     });
   }
 
@@ -1917,7 +1972,7 @@ class TaskDragonCard extends HTMLElement {
     const root = this.shadowRoot;
     if (this._scan) this._scanStop(); // the camera overlay lives in the shell being replaced
     const style = document.createElement("style");
-    style.textContent = STYLES + MAINT_STYLES + RECIPE_STYLES + SCAN_STYLES + COOK_STYLES + SETTINGS_STYLES + HOARD_STYLES + RENEWAL_STYLES;
+    style.textContent = STYLES + MAINT_STYLES + RECIPE_STYLES + SCAN_STYLES + COOK_STYLES + SETTINGS_STYLES + HOARD_STYLES + RENEWAL_STYLES + REWARD_STYLES;
     const container = document.createElement("div");
     setHTML(
       container,
@@ -1995,7 +2050,7 @@ class TaskDragonCard extends HTMLElement {
           ${people.length ? html`<div class="td-people">${peopleHtml}</div>` : ""}
           <button class="icon-btn ${searching ? "on" : ""}" data-action="search-toggle" title="Search" aria-label="Search" aria-expanded="${searching ? "true" : "false"}"><ha-icon icon="mdi:magnify"></ha-icon></button>
           ${hoardTab ? "" : html`<button class="icon-btn" data-action="s-open" data-context="auto" title="Scan a barcode" aria-label="Scan a barcode"><ha-icon icon="mdi:barcode-scan"></ha-icon></button>`}
-          <button class="icon-btn" data-action="menu" title="More" aria-label="More"><ha-icon icon="mdi:dots-vertical"></ha-icon></button>
+          <button class="icon-btn ${this._wWaiting() ? "waiting" : ""}" data-action="menu" title="${this._wWaiting() ? "More (somebody wants a reward)" : "More"}" aria-label="${this._wWaiting() ? "More, somebody wants a reward" : "More"}"><ha-icon icon="mdi:dots-vertical"></ha-icon></button>
           ${this._ui.menu ? this._menuHtml() : ""}
         </div>`,
     );
@@ -2098,6 +2153,9 @@ class TaskDragonCard extends HTMLElement {
       ${this._board.mealie?.enabled ? html`<button data-action="r-open-browser"><ha-icon icon="mdi:book-open-page-variant-outline"></ha-icon>Browse recipes</button>
       <button data-action="mealie-sync"><ha-icon icon="mdi:sync"></ha-icon>Sync Mealie now</button>` : ""}
       <button data-action="who"><ha-icon icon="mdi:account-check-outline"></ha-icon>Who did what</button>
+      ${this._board.rewards?.enabled || this._wManages({ admin: this._isAdmin() })
+        ? html`<button data-action="w-open"><ha-icon icon="mdi:star-circle-outline"></ha-icon>Points &amp; rewards${this._wWaiting() ? html` <span class="count">${this._wWaiting()}</span>` : ""}</button>`
+        : ""}
       <button data-action="refresh"><ha-icon icon="mdi:refresh"></ha-icon>Refresh</button>
       <button data-action="b-open-settings"><ha-icon icon="mdi:cog-outline"></ha-icon>Settings &amp; backups</button>
     </div>`;
@@ -2229,7 +2287,7 @@ class TaskDragonCard extends HTMLElement {
     const rest = open.filter((t) => !(t.due_date && t.due_date < today));
     const person = this._person(me);
     const parts = [
-      html`<div class="section-head">${this._avatar(person)} ${person.name}'s day
+      html`<div class="section-head">${this._avatar(person)} ${person.name}'s day ${this._pointsChip(me)}
         <span class="grow"></span><button class="link" data-action="myday-all">${this._ui.allMine ? "Today only" : "All my tasks"}</button>
         <button class="link" data-action="add-task">+ Task</button></div>`,
     ];
@@ -2255,7 +2313,7 @@ class TaskDragonCard extends HTMLElement {
       const pct = list.length ? Math.round((done.length / list.length) * 100) : 0;
       return html`<div class="col">
         <div class="col-head">${avatarHtml}<div>${title}<div class="sub">${sub} · ${done.length}/${list.length} done</div>
-          <span class="progress"><span style="width:${pct}%"></span></span></div></div>
+          <span class="progress"><span style="width:${pct}%"></span></span></div>${this._pointsChip(dropValue)}</div>
         <div class="drop" data-drop="person" data-value="${dropValue}">
           ${open.length ? open.map((t) => this._taskRow(t, { showPlan: true, claim: dropValue === "pool", kiosk: true })) : html`<div class="empty">Nothing left 🎉</div>`}
           ${done.map((t) => this._taskRow(t, { showPlan: true, kiosk: true }))}
@@ -2316,6 +2374,7 @@ class TaskDragonCard extends HTMLElement {
         ${this._lastDoneHtml(task)}
         ${description}${expanded ? this._subtasksHtml(task) : ""}
         ${canClaim ? html`<button class="claim" data-action="claim" data-id="${task.uid}">Claim</button>` : ""}
+        ${expanded && this._canCredit(task) ? html`<button class="claim" data-action="w-who" data-id="${task.uid}">Done by…</button>` : ""}
       </div>
       <div class="assignees">${assignees}</div>
       <div class="row-actions">
@@ -2369,6 +2428,8 @@ class TaskDragonCard extends HTMLElement {
       const early = task.remind_days_before ? `, also ${daysBefore(task.remind_days_before)}` : "";
       out.push(html`<span class="badge" title="Reminder: ${where}${early}"><ha-icon icon="mdi:bell-ring-outline"></ha-icon>${this._reminderClock(task)}</span>`);
     }
+    const worth = this._taskPoints(task);
+    if (worth && task.status !== "completed") out.push(html`<span class="badge points" title="Worth ${points(worth)}"><ha-icon icon="mdi:star-circle-outline"></ha-icon>${worth.toLocaleString()}</span>`);
     if (task.streak > 1) out.push(html`<span class="badge streak">🔥 ${task.streak}</span>`);
     if (task.status === "blocked") {
       const names = (task.open_blockers || []).map((b) => b.summary).join(", ");
@@ -7301,6 +7362,11 @@ class TaskDragonCard extends HTMLElement {
       "renewal-detail": () => this._rnDetailHtml(d),
       "renewal-edit": () => this._rnEditHtml(d),
       "renewal-renew": () => this._rnRenewHtml(d),
+      rewards: () => this._wHtml(d),
+      "rewards-edit": () => this._wEditHtml(d),
+      "rewards-adjust": () => this._wAdjustHtml(d),
+      "rewards-settings": () => this._wSettingsHtml(d),
+      "done-by": () => this._whoDidItHtml(d),
       cook: () => this._cookHtml(d),
       settings: () => this._settingsHtml(d),
     };
@@ -7394,6 +7460,7 @@ class TaskDragonCard extends HTMLElement {
         ${isMaint || isShopping || isPacking
           ? ""
           : html`<label>Takes about (minutes)<input type="number" min="1" max="10000" step="1" inputmode="numeric" name="estimated_minutes" value="${t.estimated_minutes || ""}" placeholder="e.g. 15"></label>`}
+        ${isMaint || t.parent_uid ? "" : this._pointsFieldHtml(t.points, this._idx.plans.get(t.plan_id))}
         <label class="inline"><input type="checkbox" name="shift_aware" ${t.shift_aware ? html`checked` : ""}>Shift-aware (assign daily to whoever is off work)</label>
         ${isMaint
           ? html`<div class="full banner"><ha-icon icon="mdi:tools"></ha-icon>This becomes a task on the “General” object. Open the maintenance tab for intervals, sensor triggers, parts and NFC.</div>`
@@ -7737,9 +7804,10 @@ class TaskDragonCard extends HTMLElement {
       const person = who.person ? this._idx.people.get(who.person) || { entity_id: who.person, name: who.name || this._person(who.person).name } : { entity_id: who.name || "?", name: who.name || "Someone" };
       const share = data.count ? Math.round((who.count / data.count) * 100) : 0;
       const chores = who.chores.map((c) => (c.count > 1 ? `${c.summary} ×${c.count}` : c.summary)).join(", ");
+      const even = data.count && data.people.length > 1 ? html`<span class="even" style="left:${Math.round((data.even / data.count) * 100)}%"></span>` : "";
       return html`<div class="who-row">${this._avatar(person, "lg")}<div>
-        <div class="who-line"><b>${person.name}</b><span>${who.count} done${who.count ? ` · ${share}%` : ""}</span>${who.minutes ? html`<span class="lastdone">about ${minutes(who.minutes)}</span>` : ""}</div>
-        <span class="progress wide" aria-hidden="true"><span style="width:${share}%"></span></span>
+        <div class="who-line"><b>${person.name}</b><span>${who.count} done${who.count ? ` · ${share}%` : ""}</span>${who.minutes ? html`<span class="lastdone">about ${minutes(who.minutes)}</span>` : ""}${who.points ? html`<span class="lastdone">${signed(who.points)} ${who.points === 1 ? "point" : "points"}</span>` : ""}</div>
+        <span class="progress wide" aria-hidden="true"><span style="width:${share}%"></span>${even}</span>
         ${chores ? html`<div class="lastdone">${chores}${who.more ? ` and ${who.more} more` : ""}</div>` : ""}
       </div></div>`;
     };
@@ -7754,8 +7822,9 @@ class TaskDragonCard extends HTMLElement {
       </div>
       ${d.error ? html`<div class="empty">${d.error}</div>` : !data ? html`<div class="empty">Loading…</div>` : html`${data.count ? data.people.map(row) : html`<div class="empty">${d.offset ? `Nothing was finished that ${d.period}.` : `Nothing finished yet this ${d.period}.`}</div>`}
         ${data.automatic ? html`<p class="hint">${data.automatic} more ${data.automatic === 1 ? "was" : "were"} finished by automations.</p>` : ""}
-        ${data.count && data.timed < data.count ? html`<p class="hint">Time covers ${data.timed} of ${data.count}. Fill in “Takes about” in a task, or the duration when you complete maintenance, to count the rest.</p>` : ""}`}
-      <p class="hint">Finished chores, to-dos, projects and maintenance on household lists, for whoever ticked them off. Private lists, shopping and packing aren't counted.</p>`;
+        ${data.count && data.timed < data.count ? html`<p class="hint">Time covers ${data.timed} of ${data.count}. Fill in “Takes about” in a task, or the duration when you complete maintenance, to count the rest.</p>` : ""}
+        ${data.count && data.people.length > 1 ? html`<p class="hint">The line in each bar marks an even split.</p>` : ""}`}
+      <p class="hint">Finished chores, to-dos, projects and maintenance on household lists, for whoever did them: the person who ticked them off, or who was picked. Private lists, shopping and packing aren't counted.</p>`;
   }
 
   _categoriesHtml() {
@@ -7889,6 +7958,378 @@ class TaskDragonCard extends HTMLElement {
   /** An undo callback for a server-side undo token (or nothing when there is none). */
   _undoWith(token) {
     return token ? () => this._call({ type: "taskdragon/undo", token }) : null;
+  }
+
+  /* ---------------- Points & rewards ---------------- */
+
+  /** What finishing this earns, without bonuses; 0 while points are off. The same rule as points.py. */
+  _taskPoints(task) {
+    const rewards = this._board.rewards;
+    const plan = this._planOf(task);
+    if (!rewards?.enabled || task.parent_uid || plan.is_private || plan.is_template || !POINT_PLANS.has(plan.archetype)) return 0;
+    return task.points ?? (plan.archetype === "daily_chores" ? rewards.chore_points : 0);
+  }
+
+  /** Somebody's balance as a button to the rewards, for the people who collect points. */
+  _pointsChip(person) {
+    const balance = this._board.rewards?.points?.[person];
+    if (balance === undefined) return "";
+    return html`<button class="rw-chip" data-action="w-open" data-person="${person}" title="Points and rewards" aria-label="${points(balance)}: open rewards"><ha-icon icon="mdi:star-circle-outline"></ha-icon>${Number(balance).toLocaleString()}</button>`;
+  }
+
+  /** A screen the household shares: the family view, or somebody signed in who isn't a person. */
+  _sharedScreen() {
+    return this._mode() === "kiosk_split" || !this._me();
+  }
+
+  /**
+   * Who gets the credit for ticking a task off here: a person, ``null`` to leave it to the server (whoever is signed in),
+   * or ``undefined`` when a shared screen has to ask.
+   */
+  _doneBy(task, el) {
+    if (task.status === "completed" || task.parent_uid || this._planOf(task).is_private) return null;
+    const lives = (person) => (this._board.people || []).some((p) => p.entity_id === person);
+    const me = this._me();
+    if (!this._sharedScreen()) return me !== this._board.me && lives(me) ? me : null; // a card set up for somebody else
+    const column = el?.closest?.('[data-drop="person"]')?.dataset.value;
+    if (column && lives(column)) return column;
+    if (task.assigned_to?.length === 1 && lives(task.assigned_to[0])) return task.assigned_to[0];
+    return this._taskPoints(task) > 0 ? undefined : null;
+  }
+
+  /** Whether "Done by…" makes sense: tick something off for somebody else, who gets the points. */
+  _canCredit(task) {
+    const plan = this._planOf(task);
+    const open = !["completed", "blocked"].includes(task.status) && !task.parent_uid;
+    return open && !!this._board.rewards?.enabled && !plan.is_private && POINT_PLANS.has(plan.archetype) && (this._board.people || []).length > 1;
+  }
+
+  _whoDidItHtml(d) {
+    const worth = this._taskPoints(d.task);
+    return html`<h2><span class="grow">Who did it?</span>${this._closeButton()}</h2>
+      <p class="hint">${d.task.summary}${worth ? ` · ${points(worth)}` : ""}</p>
+      <div class="who-pick">${(this._board.people || []).map(
+        (p) => html`<button data-action="w-done-by" data-id="${d.task.uid}" data-person="${p.entity_id}">${this._avatar(p, "lg")}${p.name}</button>`,
+      )}</div>`;
+  }
+
+  async _wOpen(person = null) {
+    const summary = this._board.rewards || {};
+    if (!summary.enabled) return this._wSettings();
+    const me = this._me();
+    const who = person || (!this._sharedScreen() && me in summary.points ? me : null);
+    this._openDialog({ kind: "rewards", person: who, limit: 40, data: null, error: null });
+    return this._wLoad();
+  }
+
+  /** Draw the window again without losing the place somebody scrolled to. */
+  _wRender(d) {
+    const box = () => this.shadowRoot.querySelector(".td-dialog-host .dialog");
+    const top = this._drawnDialog === d ? box()?.scrollTop || 0 : 0;
+    this._renderDialog();
+    if (top && box()) box().scrollTop = top;
+  }
+
+  async _wLoad(changes = {}) {
+    const d = this._dialog;
+    if (d?.kind !== "rewards") return;
+    Object.assign(d, changes);
+    const turn = (d.turn = (d.turn || 0) + 1);
+    if (Object.keys(changes).length) this._wRender(d);
+    let data = d.data;
+    let error = null;
+    try {
+      data = await this._store.call({ type: "taskdragon/rewards_board", limit: d.limit, ...(d.person ? { person: d.person } : {}) });
+    } catch (err) {
+      error = err.message || String(err);
+    }
+    if (this._dialog !== d || d.turn !== turn) return; // closed, or somebody else was picked meanwhile
+    if (data && !data.enabled) return this._closeDialog();
+    Object.assign(d, { data, error });
+    this._wRender(d);
+  }
+
+  /** " · +5 for Sam" at the end of a message about something that was finished. */
+  _earned(won) {
+    if (!won) return "";
+    return ` · ${signed(won.points)} ${won.person === this._board.me ? (won.points === 1 ? "point" : "points") : `for ${this._person(won.person).name}`}`;
+  }
+
+  /** The number of points in an editor: for administrators, and only while points are on. */
+  _pointsFieldHtml(value, plan) {
+    const rewards = this._board.rewards;
+    if (!rewards?.enabled || !this._isAdmin() || !plan || plan.is_private || !POINT_PLANS.has(plan.archetype)) return "";
+    const usual = plan.archetype === "daily_chores" ? rewards.chore_points : 0;
+    return html`<label>Points<input type="number" min="0" max="10000" step="1" inputmode="numeric" name="points" value="${value ?? ""}" placeholder="${usual ? `${usual} (the usual)` : "none"}"></label>`;
+  }
+
+  /** Requests this person can answer here. */
+  _wWaiting() {
+    return this._wManages({ admin: this._isAdmin() }) ? this._board?.rewards?.waiting || 0 : 0;
+  }
+
+  /** An administrator, but not on the wall: there anybody can tap. */
+  _wManages(data) {
+    return !!data?.admin && this._config.view_mode !== "kiosk_split";
+  }
+
+  _wHtml(d) {
+    const data = d.data;
+    const manages = this._wManages(data);
+    const head = html`<h2><span class="grow">Points &amp; rewards</span>${manages ? html`<button class="icon-btn" data-action="w-settings" title="Points settings" aria-label="Points settings"><ha-icon icon="mdi:cog-outline"></ha-icon></button>` : ""}${this._closeButton()}</h2>`;
+    if (!data) return html`${head}<div class="empty">${d.error || "Loading…"}</div>`;
+    const chosen = data.people.find((who) => who.person === d.person);
+    const people = data.people.map((who) => {
+      const person = this._person(who.person);
+      const on = who.person === d.person;
+      return html`<button class="rw-person ${on ? "on" : ""}" data-action="w-person" data-person="${who.person}" aria-pressed="${on ? "true" : "false"}">${this._avatar(person, "lg")}<b>${person.name}</b>
+        <span class="big">${Number(who.points).toLocaleString()}</span><small>${who.recent ? `${signed(who.recent)} in 7 days` : "none in 7 days"}</small></button>`;
+    });
+    const requests = data.requests.map((entry) => {
+      const name = this._person(entry.person_entity_id).name;
+      return html`<div class="rw-row">${this._avatar(this._person(entry.person_entity_id), "lg")}<div><div class="t">${entry.title}</div><p class="lastdone">${name} · ${points(-entry.points)} · ${this._wDay(entry.created_at)}</p></div>
+        <div class="side">${manages
+          ? html`<button class="btn small" data-action="w-approve" data-id="${entry.id}"><ha-icon icon="mdi:check"></ha-icon>Approve</button><button class="btn small flat" data-action="w-decline" data-id="${entry.id}">Decline</button>`
+          : entry.mine ? html`<button class="btn small flat" data-action="w-cancel" data-id="${entry.id}">Take back</button>` : html`<span class="badge">Waiting</span>`}</div></div>`;
+    });
+    const offered = data.rewards.filter((reward) => manages || !chosen || !reward.people.length || reward.people.includes(d.person));
+    const rewards = offered.map((reward) => this._wRewardHtml(reward, data, chosen, manages));
+    const history = data.history.map((entry) => this._wEntryHtml(entry, d, manages));
+    return html`${head}
+      ${d.error ? html`<p class="hint">${d.error}</p>` : ""}
+      ${people.length ? html`<div class="rw-people">${people}</div>` : html`<div class="empty">Nobody collects points yet. Pick who does in the settings.</div>`}
+      ${requests.length ? html`<div class="hblock"><h3><ha-icon icon="mdi:hand-back-left-outline"></ha-icon>Waiting for a yes</h3>${requests}</div>` : ""}
+      <div class="hblock"><h3><ha-icon icon="mdi:gift-outline"></ha-icon><span class="grow">Rewards${chosen ? ` for ${this._person(d.person).name}` : ""}</span>${manages ? html`<button class="link" data-action="w-add">+ Reward</button>` : ""}</h3>
+        ${rewards.length ? rewards : html`<p class="hint">${manages ? "Add what points can be used for: a movie night, a later bedtime, $5 allowance…" : "No rewards yet. An administrator can add them."}</p>`}
+        ${rewards.length && !chosen && data.people.length ? html`<p class="hint">Tap somebody above to use their points.</p>` : ""}</div>
+      <div class="hblock"><h3><ha-icon icon="mdi:history"></ha-icon><span class="grow">History${chosen ? ` of ${this._person(d.person).name}` : ""}</span>${manages && data.people.length ? html`<button class="link" data-action="w-adjust" data-person="${d.person || ""}">Give or take points</button>` : ""}</h3>
+        ${history.length ? html`<table class="rw-hist"><tbody>${history}</tbody></table>` : html`<p class="hint">Nothing yet. Points show up here when chores are ticked off.</p>`}
+        ${data.more ? html`<button class="link" data-action="w-more">Show more</button>` : ""}</div>
+      <div class="dialog-actions"><span class="grow"></span><button class="btn flat" data-action="who"><ha-icon icon="mdi:account-check-outline"></ha-icon>Who did what</button></div>`;
+  }
+
+  _wRewardHtml(reward, data, chosen, manages) {
+    const who = chosen?.person;
+    const meant = !reward.people.length || reward.people.includes(who);
+    const may = who && meant && (data.ask_for === "anyone" || data.ask_for === who);
+    const missing = chosen ? reward.cost - chosen.points : 0;
+    // The same rule as redeem() in rewards_manager.py: on a shared account somebody always has to look.
+    const instant = reward.needs_approval ? data.admin && who === this._board.me : data.admin || data.ask_for === who;
+    const names = reward.people.map((p) => this._person(p).name).join(", ");
+    const pct = chosen ? Math.max(0, Math.min(100, Math.round((chosen.points / reward.cost) * 100))) : 0;
+    return html`<div class="rw-row"><ha-icon icon="${reward.icon || DEFAULT_REWARD_ICON}"></ha-icon>
+      <div><div class="t">${reward.title}</div><p class="lastdone">${[points(reward.cost), names ? `for ${names}` : "", reward.notes].filter(Boolean).join(" · ")}</p></div>
+      <div class="side">${may && missing <= 0 ? html`<button class="btn small" data-action="w-redeem" data-id="${reward.id}" data-person="${who}" data-instant="${instant ? "1" : ""}">${instant ? "Get it" : "Ask for it"}</button>` : ""}
+        ${manages ? html`<button class="icon-btn sm" data-action="w-edit" data-id="${reward.id}" title="Edit" aria-label="Edit ${reward.title}"><ha-icon icon="mdi:pencil-outline"></ha-icon></button>` : ""}</div>
+      ${chosen && meant && missing > 0 ? html`<div class="foot"><span class="progress wide" aria-hidden="true"><span style="width:${pct}%"></span></span><p class="lastdone">${points(missing)} to go</p></div>` : ""}</div>`;
+  }
+
+  /** "today", "Mar 5" or, for another year, "Mar 5, 2026". */
+  _wDay(iso) {
+    const day = localISODate(new Date(iso));
+    return day === this._today() ? "today" : this._rnDay(day);
+  }
+
+  _wEntryHtml(entry, d, manages) {
+    const gone = entry.voided_at || entry.status === "declined" || entry.status === "cancelled";
+    const title = entry.title || (entry.kind === "adjust" ? (entry.points > 0 ? "Points added" : "Points taken") : "A chore");
+    const x = entry.detail || {};
+    const label = (who) => (String(who || "").startsWith("person.") ? this._person(who).name : who);
+    const notes = [
+      d.person ? "" : this._person(entry.person_entity_id).name,
+      x.claim ? `${signed(x.claim)} for taking it` : "",
+      x.streak ? `${signed(x.streak)} for ${x.in_a_row} in a row` : "",
+      entry.kind === "adjust" ? `by ${entry.user_name || "TaskDragon"}` : "",
+      { pending: "waiting for a yes", declined: `declined by ${label(entry.decided_by)}`, cancelled: "taken back" }[entry.status] || "",
+      entry.voided_at ? `taken back by ${label(entry.voided_by) || "TaskDragon"}` : "",
+    ].filter(Boolean).join(" · ");
+    const button = manages && (entry.status === "done" || entry.status === "approved")
+      ? html`<button class="icon-btn sm" data-action="w-void" data-id="${entry.id}" data-voided="${entry.voided_at ? "" : "1"}" title="${entry.voided_at ? "Count it again" : "Take it back"}" aria-label="${entry.voided_at ? "Count again" : "Take back"}: ${title}"><ha-icon icon="${entry.voided_at ? "mdi:undo-variant" : "mdi:cancel"}"></ha-icon></button>`
+      : "";
+    return html`<tr class="${gone ? "gone" : ""}"><td class="d">${this._wDay(entry.created_at)}</td><td class="t">${title}${notes ? html`<small>${notes}</small>` : ""}</td>
+      <td class="r ${entry.points > 0 && !gone ? "plus" : ""}">${signed(entry.points)}</td>${manages ? html`<td class="x">${button}</td>` : ""}</tr>`;
+  }
+
+  _wEditHtml(d) {
+    const it = d.item;
+    const people = d.people;
+    const only = new Set(it.people);
+    const icon = (it.icon || DEFAULT_REWARD_ICON).replace(/^mdi:/, "");
+    return html`<h2><span class="grow">${it.id ? "Edit reward" : "Add a reward"}</span>${this._closeButton()}</h2>
+      <div class="form">
+        <label class="full">Name<input name="title" value="${it.title}" maxlength="120" placeholder="Movie night" ${it.id ? "" : html`autofocus`}></label>
+        <label>Costs (points)<input name="cost" type="number" min="1" max="1000000" step="1" inputmode="numeric" value="${it.cost ?? ""}" placeholder="50"></label>
+        <label>Note<input name="notes" value="${it.notes || ""}" maxlength="500" placeholder="You pick the movie"></label>
+        <div class="full"><span class="lastdone">Icon</span><div class="rw-icons">${[...new Set([...REWARD_ICONS, icon])].map(
+          (name) => html`<label title="${name.replace(/-/g, " ")}"><input type="radio" name="icon" value="mdi:${name}" ${name === icon ? html`checked` : ""} aria-label="${name.replace(/-/g, " ")}"><ha-icon icon="mdi:${name}"></ha-icon></label>`,
+        )}</div></div>
+        <label class="full">Who can have it <span class="toggle-group">${people.map(
+          (p) => html`<label class="inline"><input type="checkbox" name="people" value="${p}" ${!only.size || only.has(p) ? html`checked` : ""}>${this._person(p).name}</label>`,
+        )}</span></label>
+        <label class="inline full"><input type="checkbox" name="needs_approval" ${it.needs_approval ? html`checked` : ""}> An administrator has to say yes first</label>
+      </div>
+      <div class="dialog-actions">${it.id ? html`<button class="btn flat danger-text" data-action="w-delete" data-id="${it.id}"><ha-icon icon="mdi:delete-outline"></ha-icon>Delete</button>` : ""}<span class="grow"></span>
+        <button class="btn flat" data-action="w-back">Cancel</button><button class="btn" data-action="w-save">${it.id ? "Save" : "Add"}</button></div>`;
+  }
+
+  _wAdjustHtml(d) {
+    return html`<h2><span class="grow">Give or take points</span>${this._closeButton()}</h2>
+      <div class="form">
+        <label>Who<select name="person">${this._mOptions(d.people.map((p) => [p, this._person(p).name]), d.person)}</select></label>
+        <label>What<select name="sign">${this._mOptions([["1", "Give"], ["-1", "Take"]], "1")}</select></label>
+        <label>How many<input name="points" type="number" min="1" max="1000000" step="1" inputmode="numeric" placeholder="10" autofocus></label>
+        <label>Why<input name="reason" maxlength="120" placeholder="Helped Grandma"></label>
+      </div>
+      <div class="dialog-actions"><span class="grow"></span><button class="btn flat" data-action="w-back">Cancel</button><button class="btn" data-action="w-adjust-save">Save</button></div>`;
+  }
+
+  async _wSettings() {
+    const board = await this._call({ type: "taskdragon/rewards_board", limit: 1 });
+    if (!board.settings) return this._showToast("Points and rewards are turned off. An administrator can turn them on.");
+    this._openDialog({ kind: "rewards-settings", settings: board.settings });
+  }
+
+  _wSettingsHtml(d) {
+    const s = d.settings;
+    const some = new Set(s.people);
+    const number = (name, value, label, hint, min = 0) => html`<label>${label}<input name="${name}" type="number" min="${min}" max="1000" step="1" inputmode="numeric" value="${value}"><span class="lastdone">${hint}</span></label>`;
+    return html`<h2><span class="grow">${s.enabled ? "Points settings" : "Points & rewards"}</span>${this._closeButton()}</h2>
+      ${s.enabled ? "" : html`<p>Chores earn points, and points buy rewards that you make up: a movie night, a later bedtime, some allowance. Everyone sees the balances. Private lists never count.</p>`}
+      <div class="form">
+        ${number("chore_points", s.chore_points, "Points for a chore", "For everything on a chore list. Any task can have its own number in its editor.")}
+        ${number("claim_bonus", s.claim_bonus, "Extra for taking a chore", "When it wasn't assigned to anybody. 0 for none.")}
+        ${number("streak_bonus", s.streak_bonus, "Extra for a streak", "When a repeating chore was done on time so many times in a row. 0 for none.")}
+        ${number("streak_every", s.streak_every, "A streak is", "Times in a row, and again after as many more.", 2)}
+        <label class="full">Who collects points <span class="toggle-group">${(this._board.people || []).map(
+          (p) => html`<label class="inline"><input type="checkbox" name="people" value="${p.entity_id}" ${!some.size || some.has(p.entity_id) ? html`checked` : ""}>${this._avatar(p)} ${p.name}</label>`,
+        )}</span></label>
+        <label class="inline full"><input type="checkbox" name="notify" ${s.notify ? html`checked` : ""}> Ask administrators on their phones when somebody wants a reward, and tell them the answer</label>
+      </div>
+      <div class="dialog-actions">${s.enabled ? html`<button class="btn flat danger-text" data-action="w-off">Turn off</button>` : ""}<span class="grow"></span>
+        <button class="btn flat" data-action="${s.enabled ? "w-back" : "dialog-close"}">Cancel</button><button class="btn" data-action="w-settings-save">${s.enabled ? "Save" : "Turn on"}</button></div>`;
+  }
+
+  /** People ticked in a form; everybody is the empty list, so somebody who moves in later is included. */
+  _wPicked(all) {
+    const picked = [...this.shadowRoot.querySelectorAll('.dialog [name="people"]:checked')].map((el) => el.value);
+    return picked.length === all ? [] : picked;
+  }
+
+  /** After a change that can be taken back: say so, and show the window again. */
+  _wChanged(res, message) {
+    const undo = this._undoWith(res.undo);
+    this._showToast(message, undo && (async () => {
+      await undo();
+      await this._wLoad();
+    }));
+    return this._dialog?.kind === "rewards" ? this._wLoad() : undefined;
+  }
+
+  async _rewardAction(action, el) {
+    const { id, person } = el.dataset;
+    const d = this._dialog;
+    const whole = (value) => (/^\d+$/.test(String(value).trim()) ? Number(value) : null);
+    switch (action) {
+      case "w-open":
+        return this._wOpen(person || null);
+      case "w-back":
+        return this._wOpen(d?.back || null);
+      case "w-person":
+        return this._wLoad({ person: d.person === person ? null : person, limit: 40 });
+      case "w-more":
+        return this._wLoad({ limit: Math.min(1000, d.limit + 100) });
+      case "w-who":
+        return this._openDialog({ kind: "done-by", task: this._idx.tasks.get(id) });
+      case "w-done-by":
+        this._closeDialog();
+        return this._toggleTask(id, person);
+      case "w-settings":
+        return this._wSettings();
+      case "w-settings-save": {
+        const v = this._hFormValues();
+        const settings = { enabled: true, notify: v.notify, people: this._wPicked((this._board.people || []).length) };
+        if (!settings.people.length && !this.shadowRoot.querySelector('.dialog [name="people"]:checked')) return this._showToast("Pick at least one person");
+        for (const key of ["chore_points", "claim_bonus", "streak_bonus", "streak_every"]) {
+          settings[key] = whole(v[key]);
+          if (settings[key] === null) return this._showToast("Points are whole numbers, 0 or more");
+        }
+        await this._call({ type: "taskdragon/rewards_settings", settings });
+        await this._store.refresh();
+        this._showToast(d.settings.enabled ? "Saved" : "Points are on");
+        return this._wOpen();
+      }
+      case "w-off":
+        if (!confirm("Turn off points and rewards? Balances and the history are kept for when you turn them on again.")) return;
+        await this._call({ type: "taskdragon/rewards_settings", settings: { enabled: false } });
+        this._closeDialog();
+        return this._showToast("Points are off");
+      case "w-add":
+      case "w-edit": {
+        const item = d.data.rewards.find((reward) => reward.id === id) || { id: null, title: "", cost: null, icon: null, notes: "", people: [], needs_approval: true };
+        return this._openDialog({ kind: "rewards-edit", item: { ...item }, people: d.data.people.map((who) => who.person), back: d.person });
+      }
+      case "w-save": {
+        const v = this._hFormValues();
+        const cost = whole(v.cost);
+        if (!v.title.trim()) return this._showToast("Give it a name, like Movie night");
+        if (!cost) return this._showToast("Say how many points it costs");
+        const people = this._wPicked(d.people.length);
+        if (!people.length && !this.shadowRoot.querySelector('.dialog [name="people"]:checked')) return this._showToast("Pick who can have it");
+        const reward = { title: v.title.trim(), cost, notes: v.notes.trim() || null, icon: this.shadowRoot.querySelector('.dialog [name="icon"]:checked')?.value || null, people, needs_approval: v.needs_approval };
+        if (d.item.id) reward.id = d.item.id;
+        const saved = await this._call({ type: "taskdragon/rewards_save", reward });
+        this._showToast(d.item.id ? "Saved" : `Added ${saved.title}`);
+        return this._wOpen(d.back);
+      }
+      case "w-delete": {
+        const res = await this._call({ type: "taskdragon/rewards_delete", reward_id: id });
+        await this._wOpen(d.back);
+        return this._wChanged(res, "Reward deleted");
+      }
+      case "w-redeem": {
+        const reward = d.data.rewards.find((r) => r.id === id);
+        const name = this._person(person).name;
+        if (el.dataset.instant && !confirm(`Use ${points(reward.cost)} of ${name} for ${reward.title}?`)) return;
+        const res = await this._call({ type: "taskdragon/rewards_redeem", reward_id: id, person });
+        this._showToast(res.granted ? `${reward.title} is yours! ${points(res.points)} left` : `Asked for ${reward.title}. An administrator has to say yes.`);
+        return this._wLoad();
+      }
+      case "w-approve":
+      case "w-decline": {
+        const entry = d.data.requests.find((r) => r.id === id);
+        const res = await this._call({ type: "taskdragon/rewards_decide", entry_id: id, approve: action === "w-approve" });
+        return this._wChanged(res, action === "w-approve" ? `Approved: ${entry.title}` : `Declined. ${this._person(entry.person_entity_id).name} keeps the points.`);
+      }
+      case "w-cancel":
+        return this._wChanged(await this._call({ type: "taskdragon/rewards_cancel", entry_id: id }), "Taken back");
+      case "w-void": {
+        const voided = !!el.dataset.voided;
+        return this._wChanged(await this._call({ type: "taskdragon/rewards_void", entry_id: id, voided }), voided ? "Taken back: it no longer counts" : "Counts again");
+      }
+      case "w-adjust":
+        return this._openDialog({ kind: "rewards-adjust", person: person || null, people: d.data.people.map((who) => who.person), back: d.person });
+      case "w-adjust-save": {
+        const v = this._hFormValues();
+        const amount = whole(v.points);
+        if (!amount) return this._showToast("Say how many points");
+        const res = await this._call({ type: "taskdragon/rewards_adjust", person: v.person, points: amount * Number(v.sign), reason: v.reason.trim() || null });
+        await this._wOpen(d.back);
+        return this._wChanged(res, `${this._person(v.person).name} has ${points(res.points)}`);
+      }
+      default:
+        return;
+    }
+  }
+
+  /** ``/taskdragon?rewards=1``, from a notification about a reward. */
+  _wDeepLink() {
+    if (!this._board || !this.hasAttribute("panel")) return;
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has("rewards")) return;
+    params.delete("rewards"); // handled once
+    const query = params.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
+    if (this._board.rewards?.enabled) this._wOpen();
   }
 
   /* ---------------- Maintenance dialogs ---------------- */
@@ -8067,6 +8508,7 @@ class TaskDragonCard extends HTMLElement {
         <label>Rotate after each completion<span class="toggle-group">${people.map(
           (p) => html`<label class="inline"><input type="checkbox" name="rotation" value="${p.entity_id}" ${rotation.has(p.entity_id) ? html`checked` : ""}>${p.name}</label>`,
         )}</span></label>
+        ${this._pointsFieldHtml(t.points, this._idx.plans.get(mb?.plan?.id))}
         <label class="full">Phone notification<select name="notify_target">${this._notifyOptionsHtml(
           t.notify_target || "",
           people,
@@ -8720,7 +9162,7 @@ class TaskDragonCard extends HTMLElement {
     const task = this._mTaskById(taskId);
     const res = await this._call({ type: "taskdragon/maint_complete", task_id: taskId, ...extra });
     this._mRefresh();
-    this._showToast(`Done: ${task?.name || "task"}${res.next_due ? ` · next due ${usDate(res.next_due)}` : ""}`, this._undoWith(res.undo));
+    this._showToast(`Done: ${task?.name || "task"}${res.next_due ? ` · next due ${usDate(res.next_due)}` : ""}${this._earned(res.points)}`, this._undoWith(res.undo));
   }
 
   async _mCompleteSave() {
@@ -8757,7 +9199,7 @@ class TaskDragonCard extends HTMLElement {
       this._closeDialog();
       this._mRefresh();
       this._mLoadHistory();
-      this._showToast(`Done: ${d.task.name}${res.next_due ? ` · next due ${usDate(res.next_due)}` : ""}`, this._undoWith(res.undo));
+      this._showToast(`Done: ${d.task.name}${res.next_due ? ` · next due ${usDate(res.next_due)}` : ""}${this._earned(res.points)}`, this._undoWith(res.undo));
     } catch (err) {
       if (button) button.disabled = false;
       this._fail(err);
@@ -8845,6 +9287,7 @@ class TaskDragonCard extends HTMLElement {
       t.interval_value = num(val("interval_value"));
       t.interval_unit = val("interval_unit");
     }
+    if (has("points")) t.points = num(val("points"));
     if (has("next_due")) t.next_due = val("next_due") || null;
     if (has("anchor_date")) t.anchor_date = val("anchor_date") || null;
     if (has("schedule_time")) t.schedule_time = val("schedule_time") || null;
@@ -9258,7 +9701,7 @@ class TaskDragonCard extends HTMLElement {
         ui.expanded.has(id) ? ui.expanded.delete(id) : ui.expanded.add(id);
         return this._renderBody();
       case "toggle":
-        return this._toggleTask(id);
+        return this._toggleTask(id, null, el);
       case "clear-one":
         return this._clearTask(id);
       case "search-toggle": {
@@ -9563,6 +10006,7 @@ class TaskDragonCard extends HTMLElement {
         if (action.startsWith("c-")) return this._cookAction(action, el, event);
         if (action.startsWith("b-")) return this._settingsAction(action, el, event);
         if (action.startsWith("h-")) return this._hoardAction(action, el, event);
+        if (action.startsWith("w-")) return this._rewardAction(action, el);
         if (action.startsWith("rn-")) return this._renewalAction(action, el, event);
         return;
     }
@@ -9696,18 +10140,22 @@ class TaskDragonCard extends HTMLElement {
     }
   }
 
-  async _toggleTask(uid) {
+  /** Tick a task off or put it back. ``person`` did it; without one it depends on where it was tapped (``el``). */
+  async _toggleTask(uid, person = null, el = null) {
     const task = this._idx.tasks.get(uid);
     if (!task || task.status === "blocked") return;
     const completed = task.status !== "completed";
+    if (person && !completed) return; // somebody else ticked it off while the question was open
+    const by = person || this._doneBy(task, el);
+    if (by === undefined) return this._openDialog({ kind: "done-by", task });
     const previous = { status: task.status, completed_at: task.completed_at };
     // Optimistic: the row is crossed out before the server answers.
     this._store.patchTask(uid, { status: completed ? "completed" : "needs_action", completed_at: completed ? new Date().toISOString() : null });
     try {
-      const res = await this._store.call({ type: "taskdragon/set_completed", uid, completed });
+      const res = await this._store.call({ type: "taskdragon/set_completed", uid, completed, ...(completed && by ? { person: by } : {}) });
       if (completed && this._planOf(task).archetype !== "packing_trips") {
         const extra = res.unblocked?.length ? ` · unblocked ${res.unblocked.length}` : res.next_due ? ` · next ${res.next_due === addDays(this._today(), 1) ? "tomorrow" : monthDay(res.next_due)}` : "";
-        this._showToast(`Done: ${task.summary}${extra}`, () => this._call({ type: "taskdragon/set_completed", uid, completed: false }));
+        this._showToast(`Done: ${task.summary}${this._earned(res.points)}${extra}`, () => this._call({ type: "taskdragon/set_completed", uid, completed: false }));
       }
     } catch (err) {
       this._store.patchTask(uid, previous);
@@ -9832,6 +10280,7 @@ class TaskDragonCard extends HTMLElement {
     if (has("quantity")) t.quantity = val("quantity") || null;
     if (has("category")) t.category = val("category") || null;
     if (has("estimated_minutes")) t.estimated_minutes = Number(val("estimated_minutes")) || null;
+    if (has("points")) t.points = val("points") === "" ? null : Number(val("points"));
     if (has("section_id")) t.section_id = val("section_id") || null;
     if (has("trip_id")) t.trip_id = val("trip_id") || null;
     if (has("remind_target")) {
@@ -10384,7 +10833,7 @@ class TaskDragonCard extends HTMLElement {
     if (!commit) return clean();
     if (dx > 0) {
       clean();
-      return this._toggleTask(uid);
+      return this._toggleTask(uid, null, row);
     }
     if (task.recurrence_mode !== "none" && !confirm(`Delete “${task.summary}” and all its repeats?`)) return clean();
     try {

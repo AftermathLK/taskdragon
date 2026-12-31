@@ -58,7 +58,7 @@ from homeassistant.helpers.event import (
 from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
-from . import renewals, use_by
+from . import points, renewals, use_by
 from .backup_manager import BackupManager
 from .barcode_manager import BarcodeManager
 from .const import (
@@ -150,6 +150,7 @@ from .reminders import (
 )
 from .recipe_browser import RecipeBrowser
 from .renewal_manager import RenewalManager
+from .rewards_manager import RewardsManager
 from .shift_balance import Chore, PersonAvailability, balance_chores, parse_keywords, shifts_for_day
 from .snooze import (
     HOME,
@@ -235,6 +236,11 @@ class TaskDragonCoordinator:
         self.planner.undo_handlers.update(
             renewal=self.renewals.undo_delete, renewal_change=self.renewals.undo_change, renewal_document=self.renewals.undo_document
         )
+        self.rewards = RewardsManager(self.db, self.planner)
+        self.planner.rewards = self.rewards
+        self.planner.undo_handlers.update(reward=self.rewards.undo_delete, points_entry=self.rewards.undo_change)
+        self.rewards.on_request = lambda entry, left: self._spawn(self._ask_for_reward(entry, left), "taskdragon_reward_request")
+        self.rewards.on_answer = lambda entry, left: self._spawn(self._answer_reward(entry, left), "taskdragon_reward_answer")
         self.backups = BackupManager(
             db=self.db,
             docs_dir=self.maintenance.docs_dir,
@@ -594,6 +600,41 @@ class TaskDragonCoordinator:
             # Somebody else got there first, or it's an old notification.
             _LOGGER.debug("Ignoring the %s button for renewal %s: %s", kind, renewal_id, err)
 
+    def _person_name(self, person: str) -> str:
+        return next((p["name"] for p in self.people_info() if p["entity_id"] == person), person.split(".", 1)[-1].replace("_", " ").title())
+
+    async def _push_to(self, people: set[str], title: str, message: str, data: dict[str, Any], what: str) -> None:
+        for phone in self.phones():
+            if people & set(phone["people"]):
+                await self._push(phone["id"], {"title": title, "message": message, "data": data}, what)
+
+    async def _ask_for_reward(self, entry: Mapping[str, Any], left: int) -> None:
+        """Somebody would like a reward: ask the administrators of the household on their phones."""
+        admins = set()
+        for person in self.household():
+            user = await self.hass.auth.async_get_user(user_id) if (user_id := self._person_user(person)) else None
+            if user is not None and user.is_active and user.is_admin:
+                admins.add(person)
+        title, message = points.request_message(self._person_name(entry["person_entity_id"]), entry["title"], -entry["points"], left)
+        data = points.notification_data(entry["id"], f"/{PANEL_URL_PATH}?rewards=1", ask=True)
+        await self._push_to(admins, title, message, data, "reward request")
+
+    async def _answer_reward(self, entry: Mapping[str, Any], left: int) -> None:
+        """Tell whoever asked for a reward what the answer is."""
+        title, message = points.answer_message(entry["title"], -entry["points"], entry["status"] == "approved", left)
+        data = points.notification_data(entry["id"], f"/{PANEL_URL_PATH}?rewards=1", ask=False)
+        await self._push_to({entry["person_entity_id"]}, title, message, data, "answer about a reward")
+
+    async def _reward_action(self, entry_id: str, approve: bool, user_id: str | None) -> None:
+        """Approve or Decline on a request: act as the user whose phone it was, who has to be an administrator."""
+        if not user_id:
+            return
+        try:
+            await self.rewards.decide(entry_id, approve, await self.actor_for_user_id(user_id))
+        except PlannerError as err:
+            # Somebody else answered already, or it isn't theirs to answer.
+            _LOGGER.debug("Ignoring a button for reward request %s: %s", entry_id, err)
+
     async def _retry_reminders(self) -> None:
         """Send reminders again to phones that haven't confirmed them.
 
@@ -636,6 +677,10 @@ class TaskDragonCoordinator:
         renewal = renewals.parse_action(action)
         if renewal is not None:
             self._spawn(self._renewal_action(*renewal, event.context.user_id), "taskdragon_renewal_action")
+            return
+        reward = points.parse_action(action)
+        if reward is not None:
+            self._spawn(self._reward_action(*reward, event.context.user_id), "taskdragon_reward_action")
             return
         parsed = parse_action(action)
         if parsed is not None:

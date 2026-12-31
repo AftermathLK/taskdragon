@@ -11,13 +11,13 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from conftest import TZ, plan_by_name
-
 from taskdragon.backup_manager import BackupError, BackupManager, parse_name
 from taskdragon.const import PREF_KEYS
-from taskdragon.database import MDOCS, TaskDragonDB
+from taskdragon.database import MDOCS, POINTS, TaskDragonDB
 from taskdragon.maintenance_manager import MaintenanceManager
 from taskdragon.planner import Actor, Planner
 from taskdragon.renewal_manager import RenewalManager
+from taskdragon.rewards_manager import RewardsManager
 
 ALEX = Actor(user_id="u-alex", user_name="Alex", person="person.alex", is_admin=True)
 SAM = Actor(user_id="u-sam", user_name="Sam", person="person.sam")
@@ -122,7 +122,7 @@ async def test_snapshot_holds_everything_with_checksums_and_bridge(planner, tmp_
         assert archive.read("documents/" + data["sha"]) == PDF
     assert manifest["schema_version"] == "1.0.0-portable" and manifest["source_platform"] == "home_assistant_custom_component"
     assert manifest["documents"][0]["filenames"] == ["manual.pdf"] and manifest["missing_documents"] == ["f" * 64]
-    assert dump["format"] == "taskdragon-database-dump" and dump["db_schema_version"] == 11
+    assert dump["format"] == "taskdragon-database-dump" and dump["db_schema_version"] == 12
     expected = {"plans", "tasks", "task_dependencies", "completion_logs", "pantry_items", "snooze_rules", "trips", "sections", "barcode_mappings", "maint_objects", "maint_tasks", "maint_parts", "maint_documents", "maint_events", "salt_observations", "meta", "user_prefs"}
     assert expected <= set(dump["tables"]) and manifest["counts"]["barcode_mappings"] == 1
     assert "settings" in dump["tables"]["plans"]["json_columns"]
@@ -190,6 +190,43 @@ async def test_full_replace_rebuilds_another_installation(planner, clock, tmp_pa
         # The safety snapshot holds the replaced data: restoring it brings the old task back.
         await backups.restore_snapshot(report["safety_snapshot"], "replace")
         assert [t["summary"] for t in await target.db.list_tasks() if t["summary"] == "Only on the new box"]
+    finally:
+        await target.db.async_close()
+
+
+async def test_points_and_rewards_move_along(planner, clock, tmp_path) -> None:
+    rewards = RewardsManager(planner.db, planner)
+    planner.rewards = rewards
+    planner._household = lambda: ["person.alex", "person.kit"]
+    await rewards.save_settings({"enabled": True, "claim_bonus": 2}, ALEX)
+    movie = await rewards.save_reward({"title": "Movie night", "cost": 5, "people": ["person.kit"]}, ALEX)
+    await rewards.adjust("person.kit", 9, "Helped Grandma", ALEX)
+    await rewards.redeem(movie["id"], "person.kit", ALEX)
+    source = _manager(planner.db, tmp_path, "src", Now())
+    snap = await source.create_snapshot()
+    manifest, dump, archive = _zip(os.path.join(source.backup_dir, snap["name"]))
+    archive.close()
+    assert "person.kit" in {u["person_entity_id"] for u in manifest["users_bridge_map"]}, "somebody who only shows up in the points"
+
+    target = await _fresh(tmp_path, "dst", clock)
+    try:
+        there = RewardsManager(target.db, target)
+        target.rewards = there
+        target._household = planner._household
+        backups = _manager(target.db, tmp_path, "dst", Now())
+        await backups.restore_file(os.path.join(source.backup_dir, snap["name"]), "replace")
+        assert await there.settings() == await rewards.settings()
+        assert (await there.sensor_data())["person.kit"] == {"points": 4, "recent": 0, "waiting": 1}
+        again = await backups.restore_file(os.path.join(source.backup_dir, snap["name"]), "merge")
+        assert again["totals"]["inserted"] == 0 and (await there.sensor_data())["person.kit"]["points"] == 4
+        # A backup from before points existed.
+        old = json.loads(json.dumps(dump))
+        for table in ("rewards", "point_entries"):
+            old["tables"].pop(table)
+        old["db_schema_version"] = 11
+        (tmp_path / "old.json").write_text(json.dumps(old))
+        await backups.restore_file(str(tmp_path / "old.json"), "replace")
+        assert await target.db.rows(POINTS) == []
     finally:
         await target.db.async_close()
 

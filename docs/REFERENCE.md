@@ -15,7 +15,7 @@ All services return data when called with `response_variable`.
 | --- | --- |
 | `taskdragon.parse_brain_dump` | Free text → tasks and shopping items (`dry_run: true` only parses). |
 | `taskdragon.add_task` | Create a task (`plan` takes a name, id, or the plan's `todo.*` entity). |
-| `taskdragon.complete_task` | Complete or re-open by `uid` or exact `summary`. |
+| `taskdragon.complete_task` | Complete or re-open by `uid` or exact `summary`. `person` is who did it, if that isn't whoever runs the action; they get the credit and any points. |
 | `taskdragon.snooze_task` | `time`, `person_home`, `all_home`, `weekend_dry` or `entity_state`. |
 | `taskdragon.add_shopping_item` | Adds an item and merges quantities with an existing entry. |
 | `taskdragon.trigger_pantry_low` | Set stock and run the item's low-stock action. |
@@ -27,6 +27,8 @@ All services return data when called with `response_variable`.
 | `taskdragon.complete_maintenance` | Log a maintenance task as done (`task`: id, `#3.1`, `Furnace / Replace Filter` or a unique name; optional `cost`, `duration_minutes`, `notes`). NFC-only tasks refuse. |
 | `taskdragon.log_salt_level` | `fill` (with `level` or `bags`), `level` or `empty` for a water softener `object` (name, id or `#2`). |
 | `taskdragon.mark_renewed` | Move a renewal to its next date (`renewal`: its id or exact title; optional `next_date`, needed for one that doesn't repeat, and `amount`). |
+| `taskdragon.adjust_points` | Give somebody points, or take them away with a negative number (`person`, `points`, optional `reason`). Administrators and automations. Returns the new balance. |
+| `taskdragon.redeem_reward` | Use somebody's points for a reward (`reward`: its id or name, `person`: whoever runs the action when left out). One that needs a yes becomes a request. Returns `granted`, `points` (what's left) and `entry_id`. |
 | `taskdragon.create_backup` | Write a portable snapshot to `/config/backups/taskdragon/` and prune old ones (administrators; automations may call it, e.g. before an update). Returns the file name, size and row count. |
 
 A service call made by a signed-in user (a dashboard button, a script they run, Assist) acts as that user, so it only sees household plans and that user's private lists. Calls from automations act as TaskDragon itself.
@@ -55,15 +57,17 @@ automation:
 
 | Event | Data |
 | --- | --- |
-| `taskdragon_task_completed` | `uid`, `summary`, `plan_id`, `person`, `user_name`, `next_due`, `unblocked` (for private lists `summary` is `null` and `private` is `true`) |
+| `taskdragon_task_completed` | `uid`, `summary`, `plan_id`, `person` (who did it), `user_name` (who is signed in), `points` (earned, 0 for none), `next_due`, `unblocked` (for private lists `summary` is `null` and `private` is `true`) |
 | `taskdragon_task_unsnoozed` | `uid`, `summary`, `plan_id`, `reason`, `assigned_to` |
 | `taskdragon_pantry_low` | `item_id`, `name`, `state`, `action` |
 | `taskdragon_maintenance_due` | `task_id`, `object_id`, `plan_id`, `code`, `name`, `object_name`, `status` (`due_soon`, `overdue` or `triggered`), `countdown`, `assigned_to` |
-| `taskdragon_maintenance_completed` | `uid` (the task id), `name`, `object`, `code`, `method` (`manual`, `nfc`, `qr`, `todo`, `service`, `auto_recovery`), `person`, `user_name`, `next_due`, `plan_id` |
+| `taskdragon_maintenance_completed` | `uid` (the task id), `name`, `object`, `code`, `method` (`manual`, `nfc`, `qr`, `todo`, `service`, `auto_recovery`), `person`, `user_name`, `next_due`, `plan_id`, `points` |
 | `taskdragon_barcode_action` | `barcode`, `target_type` (`pantry_item` or `maintenance_part`), `target_id`, `name`, `action` (`use_one`, `restock_qty`, `set_pantry_status`), `quantity` or `status`, `user_id` |
 | `taskdragon_price_alert` | `kind` (`target`, `all_time_low` or `protection`), `item_id`, `plan_id`, `title`, `price`, `retailer`, `url`, `target_price`, `paid_price`, `savings`, `days_left` (for secret gifts everything but the ids and `kind` is `null` and `secret` is `true`) |
 | `taskdragon_store_arrival` | `person`, `zone`, `zone_name`, `plan_ids`, `items` (how many things are left to get); private lists are left out, and it isn't fired when only private lists match |
 | `taskdragon_renewal_due` | `renewal_id`, `plan_id`, `title`, `category`, `stage` (`ahead`, `day`, `decide` or `last_day`; the last two are about cancelling), `due_date`, `days_left`, `cancel_by`, `autopay`. Fired for each reminder, also when no phone is set to get it. |
+| `taskdragon_reward_requested` | `entry_id`, `reward_id`, `title`, `cost`, `person`, `points_left`: somebody asked for a reward that needs a yes |
+| `taskdragon_reward_redeemed` | the same, and `approved_by`: a reward was granted, right away or after a yes |
 | `taskdragon_updated` | `plan_ids` |
 
 For private lists, the name fields are `null` and `private` is `true`. For example, to notify the assignee when a "next time I'm home" task wakes up, trigger on `taskdragon_task_unsnoozed`.
@@ -86,6 +90,7 @@ Besides one `todo.*` entity per household plan (renewals lists have none), TaskD
 | `sensor.taskdragon_tasks_due_today` | open tasks due today on quick lists, chore plans and projects | `tasks` (summary, plan, due, assigned_to; first 20) |
 | `sensor.taskdragon_tasks_overdue` | open tasks due before today, same plans | `tasks` |
 | `sensor.taskdragon_<person>_tasks_left` | one per household member: their open tasks due today or overdue | `person`, `due_today`, `overdue`, `tasks` |
+| `sensor.taskdragon_<person>_points` | one per person who collects points, while points are on: their balance, without what waiting requests hold | `person`, `earned_last_7_days`, `requests_waiting` |
 | `sensor.taskdragon_maintenance_overdue` | overdue maintenance tasks | `triggered`, `tasks` (overdue and triggered, worst first) |
 | `sensor.taskdragon_maintenance_due_soon` | maintenance tasks due soon | `tasks` |
 | `sensor.taskdragon_pantry_low_stock` | pantry items marked low or out | `low`, `out`, `items` |
@@ -122,6 +127,8 @@ actions:
 
 **Renewal reminders** go to a renewal's `remind_target`, or its list's `renew_target` (`assigned`, a `notify.*` service, or `off`), at the list's `renew_time`. The `data` has `tag: taskdragon-renewal-<id>`, `url` / `clickAction` (`/taskdragon?renewal_plan=<plan_id>&renewal=<id>`) and, where they apply, the actions `TASKDRAGON_RENEW_DONE_…`, `TASKDRAGON_RENEW_KEEP_…` and `TASKDRAGON_RENEW_STOP_…`, each ending in `<yyyymmdd>_<id>`. The date is the due date the notification was about, so an old notification can't renew something twice. They act as the user whose phone sent them.
 
+**Reward requests** go to the companion-app phones of the household's administrators, and the answer to the phones of whoever asked, unless that's turned off in the points settings. The `data` has `url` / `clickAction` (`/taskdragon?rewards=1`, which opens the rewards) and, for a request, the actions `TASKDRAGON_REWARD_OK_<entry_id>` and `TASKDRAGON_REWARD_NO_<entry_id>`. They act as the user whose phone sent them, who has to be an administrator. If no household member is an administrator with a phone, nobody is notified.
+
 ## Privacy & security
 
 - **Private lists are filtered on the server.** A private category, including each user's "My Quick List", is returned only to its owner and the household members it's explicitly shared with. Every WebSocket command checks each plan, task, section, trip, pantry or BOM id it's given against the signed-in user before doing anything. Ids the user can't see answer `not_found`, exactly like ids that don't exist. Administrators get no back door through the API. Private lists have no `todo.*` or `calendar.*` entity and never count toward TaskDragon's sensors, because entity state is readable by every Home Assistant user, and bus events for them carry no task text.
@@ -136,6 +143,7 @@ actions:
 - **Wishlist and gifts**: anti-spoiler rules are applied on the server for every read and write. A gift for a household member is left out of everything sent to the Home Assistant user linked to that person (the board, scans, item sheets, history), unless that user added it. Stealth items and sections go only to the user who added them, and only that user can change their stealth setting (a starter section has no owner until someone makes it secret). Categories (`parent_id`, one level deep) are hidden whenever their occasion is, and a hidden category of a visible occasion is announced as a count under the occasion. Hidden items come back as anonymous counts per buyer, and any command naming one answers `not_found`. Kiosk masking is an extra, client-side cover on shared screens. Hiding-spot notes are encrypted at rest with Fernet (`cryptography`, part of Home Assistant). The key is `.storage/taskdragon_hoard.key` (owner-only permissions), portable backups carry it as `secrets/hoard.key` with a checksum, and a restore re-encrypts notes under the local key. Wishlists get no `todo.*` entity, and price-alert notifications and events for secret gifts carry no title, price or store. Tracker settings can be changed by administrators only. Product photos are fetched by Home Assistant through the guarded client and served from `/api/taskdragon/hoard_image/<item>` (authenticated, gift rules applied, only PNG/JPEG/GIF/WebP recognized by their bytes, 3 MB at most, cached), so viewers' browsers never contact a store. The anti-spoiler rules are not a boundary against administrators: portable backups hold every gift together with the hiding-spot key, and administrators can read Home Assistant's files.
 - **Price tracker network access**: store pages, deal feeds and UPC lookups go through one guarded client. It allows only `http`/`https` on ports 80 and 443 and no credentials in URLs, and refuses names like `localhost` or `*.local` and literal private, loopback, link-local and CGNAT addresses. A DNS resolver inside the connection drops non-public answers, so DNS rebinding can't reach the LAN either. Redirects are followed manually (at most five), each one re-checked. Requests time out after 10 seconds, read at most 4 MB of pages (1 MB of feeds and JSON), keep no cookies and wait 3 seconds between requests to the same host. Pages are parsed with BeautifulSoup's pure-Python parser in the executor, and scripts never run. RSS with a DTD or entities is refused. IPv6 forms that carry an IPv4 address (IPv4-mapped, 6to4, NAT64 `64:ff9b::/96` and `64:ff9b:1::/48`) are judged by that IPv4 address, and Teredo is refused. Custom price selectors are validated CSS of at most 300 characters; free-form regular expressions aren't accepted, because a slow pattern could stall the parser. Each user can start at most 120 fetches (store checks, deal searches, photo downloads) and 40 UPC lookups an hour, a wishlist holds at most 2,000 items, and the per-store bookkeeping is capped. Sent out: only the page address, the deal search words and the barcode digits.
 - **Renewals**: renewals and their documents go through the same per-plan checks, on every command, upload and download. A link to a maintenance object on a list you can't see isn't shown to you. Sensors, calendars and events never carry a price, and events for private lists no title.
+- **Points and rewards**: only administrators can change the settings, rewards and what a task is worth, answer requests, and give, take or take back points. Everybody else can ask for a reward for themselves and withdraw their own request. All of that is checked on the server, and a balance is checked again in the same database transaction that spends it. A Home Assistant user that isn't linked to a person counts as a shared screen: it can ask for anybody, and never gets a reward without a yes. The rest rests on trust: any member can add chores to a household list, tick off anything on it, and say that somebody else did it. Everybody in the household sees the balances and the history. Private lists never earn points, and what was done on a list that became private later isn't named to others. The sensors only carry numbers.
 - **Maintenance**: objects, tasks, parts and documents go through the same per-plan access checks as everything else, including the upload, download and PDF endpoints (`/api/taskdragon/…`, Home Assistant authentication required). The card opens files through short-lived signed URLs. Uploads are accepted by their content (magic bytes), not their name or claimed type. Anything outside the allowed types is refused, filenames are sanitized, and files are served with `nosniff` and a sandboxing CSP. Only administrators can set a task's on-complete service call or a plan's notify service, because both run with Home Assistant's privileges. A task's phone reminder, and a maintenance task's phone notification, can be aimed by anyone at a companion-app phone or at "whoever it's assigned to"; other `notify.*` services need an administrator. Reminder buttons act as the phone's user and are ignored for lists that user can't see. An on-complete action is stamped with the administrator who saved it and only runs while that user is still an active administrator; actions that arrive through a backup restore are paused until an administrator opens the task and saves it again (the restore report says how many). Reorder and document links must be `http(s)`.
 
 ## How it fits together
@@ -149,7 +157,7 @@ custom_components/taskdragon/
 │                      quick-list sections, trips, access control, undo tokens, per-user preferences
 ├── database.py        aiosqlite schema + migrations (plans, tasks, sections, trips, task_dependencies,
 │                      completion_logs, pantry_items, snooze_rules, bom_items, item_history, user_prefs, barcode_mappings,
-│                      hoard_sections, hoard_items, tracked_item_urls, price_history, hoard_deals, renewals, renewal_events, renewal_documents, …)
+│                      hoard_sections, hoard_items, tracked_item_urls, price_history, hoard_deals, renewals, renewal_events, renewal_documents, rewards, point_entries, …)
 ├── todo.py            one native TodoListEntity per household plan
 ├── calendar.py        one read-only CalendarEntity per household plan (events from calendar_feed.py)
 ├── calendar_feed.py   task, repeat, maintenance, renewal and trip events for the calendars
@@ -181,6 +189,9 @@ custom_components/taskdragon/
 ├── renewals.py        renewal dates, costs, last days to cancel, reminder stages, wording and buttons
 ├── renewal_manager.py renewals, their history and documents, autopay roll-over, reminders, undo
 ├── renewal_ws.py      taskdragon/renewal_* WebSocket commands
+├── points.py          what earns points, bonuses, wording and buttons of reward requests
+├── rewards_manager.py points settings, balances, rewards, requests, corrections, undo
+├── rewards_ws.py      taskdragon/rewards_* WebSocket commands
 ├── http_views.py      document upload/download, service-record PDF, Mealie image proxy, backup download/restore
 ├── barcodes.py        GTIN normalization (UPC-A/E, EAN), Open Food Facts response parsing, name matching
 ├── barcode_manager.py barcode → pantry item / part links, lookups, use / restock / stock actions with undo
@@ -201,7 +212,7 @@ custom_components/taskdragon/
     └── vendor/            ZXing barcode reader (Apache-2.0), loaded only where the browser has no BarcodeDetector
 ```
 
-The modules that hold the logic (`planner`, `database`, `units`, `dependencies`, `recurrence`, `shift_balance`, `snooze`, `kitchen`, `brain_dump`, `maintenance`, `maintenance_manager`, `qr`, `pdf`, `recipes`, `recipe_browser`, `barcodes`, `barcode_manager`, `backup_manager`, `migration`, `hoard`, `price_tracker`, `reminders`, `store_nudges`, `use_by`, `renewals`, `renewal_manager`) don't import Home Assistant, which is why most of the behaviour can be unit-tested without it.
+The modules that hold the logic (`planner`, `database`, `units`, `dependencies`, `recurrence`, `shift_balance`, `snooze`, `kitchen`, `brain_dump`, `maintenance`, `maintenance_manager`, `qr`, `pdf`, `recipes`, `recipe_browser`, `barcodes`, `barcode_manager`, `backup_manager`, `migration`, `hoard`, `price_tracker`, `reminders`, `store_nudges`, `use_by`, `renewals`, `renewal_manager`, `points`, `rewards_manager`) don't import Home Assistant, which is why most of the behaviour can be unit-tested without it.
 
 The database file and the `taskdragon_docs` folder are included in Home Assistant backups because they live in `.storage`, and so are the portable snapshots in `backups/taskdragon/`. Deleting the integration leaves them all in place.
 

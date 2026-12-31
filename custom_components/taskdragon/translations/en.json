@@ -195,6 +195,10 @@
           "name": "Estimated minutes",
           "description": "How long it takes."
         },
+        "points": {
+          "name": "Points",
+          "description": "What it earns when points are turned on. Leave empty for the usual number, or 0 for none. Administrators only."
+        },
         "recurrence_rule": {
           "name": "Recurrence rule",
           "description": "RRULE, e.g. FREQ=WEEKLY;BYDAY=TU."
@@ -228,6 +232,10 @@
         "completed": {
           "name": "Completed",
           "description": "False re-opens the task."
+        },
+        "person": {
+          "name": "Person",
+          "description": "Who did it, if that isn't whoever runs this action. They get the credit and any points."
         }
       }
     },
@@ -422,6 +430,38 @@
         "amount": {
           "name": "Price",
           "description": "What it costs from now on, if that changed."
+        }
+      }
+    },
+    "adjust_points": {
+      "name": "Give or take points",
+      "description": "Add points to somebody's balance, or take them away with a negative number. Administrators and automations only.",
+      "fields": {
+        "person": {
+          "name": "Person",
+          "description": "Whose points."
+        },
+        "points": {
+          "name": "Points",
+          "description": "How many to add. Use a negative number to take points away."
+        },
+        "reason": {
+          "name": "Reason",
+          "description": "Shown in the history."
+        }
+      }
+    },
+    "redeem_reward": {
+      "name": "Redeem reward",
+      "description": "Use somebody's points for a reward. If the reward needs a yes, an administrator is asked first.",
+      "fields": {
+        "reward": {
+          "name": "Reward",
+          "description": "Its name (e.g. Movie night) or id."
+        },
+        "person": {
+          "name": "Person",
+          "description": "Who it's for. Leave empty for whoever runs this action."
         }
       }
     },

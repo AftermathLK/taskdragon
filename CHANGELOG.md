@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.8.0 (2026-12-31)
+
+Points for chores, and rewards to spend them on. It's off until an administrator turns it on. The database gets two new tables and a points column for tasks; everything you have stays as it is.
+
+- **Chores earn points.** An administrator turns it on under **⋮ → Points & rewards** and sets how many a chore is worth. Any task, project or maintenance task can have its own number. Extra points for taking a chore nobody was assigned to, or for doing one on time several times in a row, are optional.
+- **Rewards that you make up**: a movie night, a later bedtime, some allowance. Each has its price, who can have it, and whether an administrator has to say yes first.
+- **Asking and approving.** Administrators get a notification with **Approve** and **Decline**, and whoever asked gets the answer. The points are held while a request waits, so they can't be spent twice.
+- **A history for everyone**, with where each point came from. Administrators can give or take points and take back an entry. Undoing a chore takes its points back too.
+- **The right person gets the credit on a shared tablet.** A chore ticked off in somebody's column in the family view now counts for them, also in *Who did what*. With points on, the tablet asks who did it when a chore isn't assigned to one person, and **Done by…** on a phone does the same.
+- **Who did what** shows the points each person earned, and a line in each bar for an even split.
+- **Private lists never earn points**, and neither do shopping, packing, wishlists and single checklist items.
+- **In Home Assistant**: a points sensor per person, the events `taskdragon_reward_requested` and `taskdragon_reward_redeemed`, the actions `taskdragon.adjust_points` and `taskdragon.redeem_reward`, and a `person` for `taskdragon.complete_task`.
+- **Backups include it.**
+
 ## 1.7.0 (2026-12-31)
 
 A renewal tracker for what renews, expires or has to be cancelled in time. The database gets three new tables; everything you have stays as it is.

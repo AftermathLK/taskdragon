@@ -3,6 +3,7 @@
 Everything TaskDragon does, screen by screen. New here? Start with the [README](../README.md) for installation and a ten-minute setup.
 
 - [Everyday use: the card](#everyday-use-the-card)
+- [Points and rewards](#points-and-rewards)
 - [Recurrence](#recurrence)
 - [Home maintenance & assets](#home-maintenance--assets)
 - [Renewals](#renewals)
@@ -46,10 +47,39 @@ Everyday tips:
 
 **⋮ → Who did what** shows what each person finished in a week or a month: how many, their share of the total, about how much time that took and what they did most. The arrows go back to earlier weeks and months. Weeks start on the day set in your Home Assistant profile.
 
-- It counts finished chores, to-dos, projects and maintenance on household lists, for whoever ticked them off, not for whoever they were assigned to. A checklist counts once, when its task is finished.
+- It counts finished chores, to-dos, projects and maintenance on household lists, for whoever did them, not for whoever they were assigned to. That's the person who ticked it off, or on a shared tablet the person whose column it was in or who was picked. A checklist counts once, when its task is finished.
 - Private lists, wishlists, shopping and packing aren't counted. What automations, Mealie or a recovered sensor finished isn't credited to anyone.
+- The line in each bar marks an even split. With [points](#points-and-rewards) on, it also shows what each person earned in that time.
 - Time adds up **Takes about (minutes)** of each task, and the duration entered when maintenance was completed. Without those a chore still counts, only its time is missing.
 - Clearing finished tasks away doesn't change the numbers. Undoing a completion does.
+
+## Points and rewards
+
+Chores can earn points, and points can buy rewards that you make up. It's off until an administrator opens **⋮ → Points & rewards** and turns it on. The same place shows everyone's balance, the rewards, what is waiting for a yes, and the history.
+
+**What earns points**
+
+- Everything on a chore list earns the number in the settings (5 to start with). In the editor, an administrator can give any chore, to-do, project task or maintenance task its own number, or 0 for none. Outside chore lists only tasks with their own number earn something.
+- **Extra for taking a chore**: when it wasn't assigned to anybody, whether you claimed it first or simply did it. A repeating chore counts as taken once.
+- **Extra for a streak**: when a repeating chore was done on time so many times in a row.
+- Private lists, shopping, packing, wishlists, renewals and single checklist items never earn points, and neither does what an automation finished.
+- Undoing a chore takes its points back. Clearing or deleting a finished one doesn't.
+
+**Who gets them**
+
+- On your own phone: you. To tick something off for somebody else, tap the task and pick **Done by…**.
+- On a shared tablet (the family view, or a Home Assistant user that isn't linked to a person): the person whose column it's in, or the only one it's assigned to. Otherwise the tablet asks who did it.
+
+**Rewards**
+
+- An administrator adds them with a price, a note, who can have them, and whether somebody has to say yes first.
+- **Ask for it** sends a request to the administrators' phones, with **Approve** and **Decline**. The points are held until there's an answer; a no gives them back. **Take back** withdraws a request.
+- **Get it** is for rewards that need no yes, and for administrators' own.
+- On a shared tablet every reward needs a yes, because anybody could tap it. The family view never shows the buttons to approve or change anything, even when an administrator is signed in on it. Still, give a wall tablet a Home Assistant user that isn't an administrator.
+
+**The history** says where each point came from. Administrators can **give or take points**, for a birthday or a broken window, and take back a single entry, or let it count again. An entry from a list that has since become private no longer shows others what it was for.
+
+Turning points off keeps the balances and the history for when you turn them on again.
 
 ## Recurrence
 

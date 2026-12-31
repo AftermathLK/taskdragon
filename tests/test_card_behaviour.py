@@ -364,3 +364,194 @@ def test_renewing_with_a_date_needs_one_when_it_does_not_repeat(tmp_path: Path) 
         {"type": "taskdragon/renewal_renew", "renewal_id": "r1", "due_date": "2027-03-15", "amount": None},
         {"type": "taskdragon/renewal_resume", "renewal_id": "r1", "next_date": "2030-01-01"},
     ]
+
+
+# ---------------------------------------------------------------------------
+# Points and rewards
+# ---------------------------------------------------------------------------
+POINTS = """
+      const flat = (part) => Array.isArray(part) ? part.map(flat).join("") : part && typeof part === "object" ? flat(Object.values(part)) : String(part ?? "");
+      const people = [{ entity_id: "person.alex", name: "Alex" }, { entity_id: "person.sam", name: "Sam" }];
+      const plans = { chores: { id: "chores", archetype: "daily_chores" }, mine: { id: "mine", archetype: "daily_chores", is_private: true }, shop: { id: "shop", archetype: "shopping_errands" }, fix: { id: "fix", archetype: "projects_diy" } };
+      const setup = ({ me = "person.alex", mode = "personal", admin = true, person = null, rewards = {}, reply } = {}) => {
+        const c = card(reply);
+        c._config = { view_mode: mode, person };
+        c._board = { me, today: "2026-10-27", people, user: { is_admin: admin }, rewards: { enabled: true, chore_points: 5, points: { "person.alex": 0, "person.sam": 12 }, waiting: 1, ...rewards } };
+        c._idx = { people: new Map(people.map((p) => [p.entity_id, p])), plans: new Map(Object.entries(plans)), tasks: new Map() };
+        c._planOf = (task) => plans[task.plan_id];
+        c._store.patchTask = () => {};
+        c._openDialog = (d) => { c._dialog = d; };
+        c._closeDialog = () => { c._dialog = null; };
+        return c;
+      };
+      const task = (over = {}) => ({ uid: "t", plan_id: "chores", summary: "Dishes", status: "needs_action", assigned_to: [], points: null, ...over });
+      const at = (column) => ({ closest: () => (column ? { dataset: { value: column } } : null) });
+"""
+
+
+def test_the_card_and_the_server_agree_on_what_a_task_is_worth(tmp_path: Path) -> None:
+    from taskdragon import points as pt
+
+    settings = {**pt.DEFAULTS, "enabled": True}
+    plans = {"chores": {"archetype": "daily_chores"}, "mine": {"archetype": "daily_chores", "is_private": True}, "shop": {"archetype": "shopping_errands"}, "fix": {"archetype": "projects_diy"}}
+    tasks = [{"plan_id": plan, "points": own, "parent_uid": parent} for plan in plans for own in (None, 0, 8) for parent in (None, "x")]
+    shown = run(tmp_path, POINTS + "const c = setup(); return args.map((t) => c._taskPoints(t));", tasks)
+    assert shown == [pt.task_points(t, plans[t["plan_id"]], settings) for t in tasks]
+    assert set(run(tmp_path, POINTS + "const c = setup({ rewards: { enabled: false } }); return args.map((t) => c._taskPoints(t));", tasks)) == {0}
+
+
+def test_who_gets_the_credit_depends_on_the_screen(tmp_path: Path) -> None:
+    script = (
+        POINTS
+        + """
+      const ask = (options, over, column) => { const by = setup(options)._doneBy(task(over), at(column)); return by === undefined ? "ask" : by; };
+      const wall = { me: null, mode: "auto" }, kiosk = { mode: "kiosk_split" };
+      return [
+        ask({}, {}), ask({}, { assigned_to: ["person.sam"] }), ask({}, {}, "person.sam"),
+        ask(wall, { assigned_to: ["person.sam"] }, "person.sam"), ask(kiosk, { assigned_to: ["person.sam"] }, "person.sam"), ask(kiosk, { assigned_to: ["person.sam"] }),
+        ask(kiosk, {}, "pool"), ask(wall, { assigned_to: ["person.sam", "person.alex"] }, "pool"), ask(kiosk, { points: 0 }, "pool"), ask({ ...kiosk, rewards: { enabled: false } }, {}, "pool"),
+        ask(wall, { plan_id: "shop" }), ask(wall, { plan_id: "mine" }), ask(wall, { parent_uid: "x" }), ask(wall, { status: "completed" }),
+        ask({ me: null, person: "person.sam" }, {}), ask({ person: "person.alex" }, {}),
+      ];
+    """
+    )
+    assert run(tmp_path, script) == [
+        None, None, None,  # on your own phone it's you
+        "person.sam", "person.sam", "person.sam",
+        "ask", "ask", None, None,
+        None, None, None, None,
+        "person.sam", None,
+    ]  # fmt: skip
+
+
+def test_ticking_off_names_the_person(tmp_path: Path) -> None:
+    script = (
+        POINTS
+        + """
+      const c = setup({ mode: "kiosk_split", reply: (m) => ({ points: m.person ? { points: 7, person: m.person } : null }) });
+      c._idx.tasks.set("t", task());
+      await c._toggleTask("t", null, at("pool"));
+      const asked = [c._dialog?.kind, c.sent.length];
+      const html = flat(c._whoDidItHtml(c._dialog));
+      await c._rewardAction("w-done-by", { dataset: { id: "t", person: "person.sam" } });
+      c._idx.tasks.set("t", task({ status: "completed" }));
+      await c._toggleTask("t", "person.sam");
+      const afterDone = c.sent.length;
+      await c._toggleTask("t");
+      return [asked, html.includes("5 points") && html.includes('data-person="person.sam"'), c._dialog, c.sent, afterDone, c.toasts];
+    """
+    )
+    asked, names, dialog, sent, after_done, toasts = run(tmp_path, script)
+    assert asked == ["done-by", 0] and names and dialog is None
+    assert sent == [
+        {"type": "taskdragon/set_completed", "uid": "t", "completed": True, "person": "person.sam"},
+        {"type": "taskdragon/set_completed", "uid": "t", "completed": False},
+    ]
+    assert after_done == 1, "somebody else ticked it off while the question was open: it isn't re-opened"
+    assert toasts == ["Done: Dishes · +7 for Sam"]
+
+
+REWARDS_BOARD = """
+      const data = (over = {}) => ({ enabled: true, admin: true, ask_for: "anyone", more: false,
+        people: [{ person: "person.alex", points: 0, recent: 0 }, { person: "person.sam", points: 12, recent: 5 }],
+        rewards: [{ id: "r1", title: "Movie <b>night</b>", cost: 50, people: [], needs_approval: true }, { id: "r2", title: "Sticker", cost: 3, people: ["person.sam"], needs_approval: false }],
+        requests: [{ id: "e1", title: "Ice cream", points: -4, person_entity_id: "person.sam", created_at: "2026-10-27T15:00:00Z", mine: false, status: "pending", kind: "reward" }],
+        history: [{ id: "e2", title: "Dishes", points: 7, detail: { claim: 2 }, person_entity_id: "person.sam", created_at: "2026-10-27T15:00:00Z", status: "done", kind: "chore" }], ...over });
+      const actions = (c, d) => [...new Set(flat(c._wHtml({ kind: "rewards", ...d })).match(/data-action="w-[a-z-]+"/g) || [])].map((x) => x.slice(13, -1)).sort();
+"""
+
+
+def test_the_wall_shows_rewards_but_does_not_manage_them(tmp_path: Path) -> None:
+    script = (
+        POINTS
+        + REWARDS_BOARD
+        + """
+      const html = flat(setup()._wHtml({ kind: "rewards", data: data(), person: "person.sam" }));
+      return [
+        actions(setup(), { data: data(), person: null }), actions(setup(), { data: data(), person: "person.sam" }),
+        actions(setup({ mode: "kiosk_split" }), { data: data(), person: "person.sam" }),
+        actions(setup({ me: "person.sam", admin: false }), { data: data({ admin: false, ask_for: "person.sam" }), person: "person.sam" }),
+        actions(setup({ me: "person.sam", admin: false }), { data: data({ admin: false, ask_for: "person.sam" }), person: "person.alex" }),
+        html.includes("<b>night"), html.includes("38 points to go"), html.includes("+2 for taking it"),
+        [setup()._wWaiting(), setup({ mode: "kiosk_split" })._wWaiting(), setup({ admin: false })._wWaiting()],
+      ];
+    """
+    )
+    manage = ["w-add", "w-adjust", "w-approve", "w-decline", "w-edit", "w-person", "w-settings", "w-void"]
+    assert run(tmp_path, script) == [
+        manage, sorted([*manage, "w-redeem"]),
+        ["w-person", "w-redeem"], ["w-person", "w-redeem"], ["w-person"],
+        False, True, True,
+        [1, 0, 0],
+    ]  # fmt: skip
+
+
+def test_only_administrators_get_a_points_field(tmp_path: Path) -> None:
+    script = (
+        POINTS
+        + """
+      plans.home = { id: "home", archetype: "home_maintenance" };
+      const field = (c, plan) => flat(c._pointsFieldHtml(null, c._idx.plans.get(plan))).match(/placeholder="([^"]*)"/)?.[1] ?? null;
+      // The maintenance editor only gets part of its list from the server, without the kind of list.
+      const maint = (options) => {
+        const c = setup(options);
+        c._mBoard = () => ({ plan: { id: "home", settings: {} }, objects: [], parts: [], documents: [] });
+        for (const name of ["_mOptions", "_notifyOptionsHtml", "_mTriggerEditor"]) c[name] = () => "";
+        c._hasPhones = () => true;
+        return flat(c._mTaskDialogHtml({ task: { id: "m1", name: "Filter", points: 20 } })).includes('name="points" value="20"');
+      };
+      return [["chores", "fix", "home", "mine", "shop", "gone"].map((p) => field(setup(), p)), field(setup({ admin: false }), "chores"), field(setup({ rewards: { enabled: false } }), "chores"), maint(), maint({ admin: false })];
+    """
+    )
+    assert run(tmp_path, script) == [["5 (the usual)", "none", "none", None, None, None], None, None, True, False]
+
+
+def test_get_it_or_ask_for_it(tmp_path: Path) -> None:
+    script = (
+        POINTS
+        + REWARDS_BOARD
+        + """
+      const label = (options, over, who) => {
+        const d = data({ people: [{ person: "person.alex", points: 99, recent: 0 }, { person: "person.sam", points: 99, recent: 0 }], ...over });
+        return d.rewards.map((r) => (flat(setup(options)._wRewardHtml(r, d, d.people.find((p) => p.person === who), false)).match(/Get it|Ask for it/) || [null])[0]);
+      };
+      const sam = { me: "person.sam", admin: false }, wall = { me: null, admin: false, mode: "auto" };
+      return [
+        label({}, {}, "person.alex"), label({}, {}, "person.sam"),
+        label(sam, { admin: false, ask_for: "person.sam" }, "person.sam"), label(sam, { admin: false, ask_for: "person.sam" }, "person.alex"),
+        label(wall, { admin: false }, "person.sam"),
+      ];
+    """
+    )
+    assert run(tmp_path, script) == [
+        ["Get it", None], ["Ask for it", "Get it"],  # the sticker is only for Sam
+        ["Ask for it", "Get it"], [None, None],
+        ["Ask for it", "Ask for it"],  # on a shared account somebody always has to say yes
+    ]  # fmt: skip
+
+
+def test_reward_forms_check_before_sending(tmp_path: Path) -> None:
+    script = (
+        POINTS
+        + """
+      const c = setup({ reply: () => ({ title: "Movie night", points: 5 }) });
+      const ticked = { n: 2 };
+      c.shadowRoot = { querySelectorAll: () => ["person.alex", "person.sam"].slice(0, ticked.n).map((value) => ({ value })), querySelector: () => (ticked.n ? { value: "mdi:pizza" } : null) };
+      c._call = async (m) => { c.sent.push(m); return { title: "Movie night", points: 5 }; };
+      c._wOpen = async () => {};
+      const save = async (values, n = 2) => { ticked.n = n; c._hFormValues = () => ({ title: "Movie night", cost: "50", notes: "", needs_approval: true, ...values }); c._dialog = { kind: "rewards-edit", item: { id: null }, people: ["person.alex", "person.sam"] }; await c._rewardAction("w-save", { dataset: {} }); };
+      await save({ title: " " }); await save({ cost: "" }); await save({ cost: "2.5" }); await save({ cost: "-3" }); await save({}, 0); await save({}); await save({}, 1);
+      const saved = c.sent.splice(0);
+      const give = async (values) => { c._hFormValues = () => ({ person: "person.sam", sign: "-1", points: "4", reason: " ", ...values }); c._dialog = { kind: "rewards-adjust" }; await c._rewardAction("w-adjust-save", { dataset: {} }); };
+      await give({ points: "0" }); await give({});
+      return [saved.map((m) => m.reward), c.sent, c.toasts];
+    """
+    )
+    saved, sent, toasts = run(tmp_path, script)
+    everybody = {"title": "Movie night", "cost": 50, "notes": None, "icon": "mdi:pizza", "people": [], "needs_approval": True}
+    assert saved == [everybody, {**everybody, "people": ["person.alex"]}]
+    assert sent == [{"type": "taskdragon/rewards_adjust", "person": "person.sam", "points": -4, "reason": None}]
+    assert toasts == [
+        "Give it a name, like Movie night", *["Say how many points it costs"] * 3, "Pick who can have it", "Added Movie night", "Added Movie night",
+        "Say how many points", "Sam has 5 points",
+    ]  # fmt: skip

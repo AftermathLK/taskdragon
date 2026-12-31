@@ -24,7 +24,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import maintenance as m, reminders
+from . import maintenance as m, points as pt, reminders
 from .const import (
     ARCHETYPE_MAINTENANCE,
     COST_MODE_CONSUMPTION,
@@ -75,9 +75,10 @@ from .const import (
     TRIGGER_THRESHOLD,
     TRIGGER_TYPES,
 )
-from .database import MDOCS, MEVENTS, MOBJECTS, MPARTS, MTASKS, RENEWALS, SALTOBS, TaskDragonDB, new_id
+from .database import MDOCS, MEVENTS, MOBJECTS, MPARTS, MTASKS, POINTS, RENEWALS, SALTOBS, TaskDragonDB, new_id
 from .pdf import Column, render_table_document
 from .planner import SYSTEM, Actor, Planner, PlannerError
+from .timeutil import to_utc_iso
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -647,6 +648,12 @@ class MaintenanceManager:
             fields["trigger_logic"] = data["trigger_logic"] if data["trigger_logic"] in TRIGGER_LOGIC else "or"
         if "assigned_to" in data:
             fields["assigned_to"] = _entity(data["assigned_to"], domains=("person",), name="Assignee")
+        if "points" in data:
+            try:
+                fields["points"] = pt.clean_points(data["points"])
+            except ValueError as err:
+                raise PlannerError("invalid", str(err)) from err
+            self.planner.check_points(fields["points"], existing, actor)
         if "rotation" in data:
             fields["rotation"] = list(dict.fromkeys(_entity(p, domains=("person",), name="Rotation") for p in data["rotation"] or [] if p))[:20]
         if "nfc_tag_id" in data:
@@ -1211,7 +1218,12 @@ class MaintenanceManager:
                 record_event=False,
             )
 
-        person = _entity(performed_by, domains=("person",), name="Performed by") if performed_by else actor.person
+        plan = await self.db.get_plan(task["plan_id"])
+        assigned = [task["assigned_to"]] if task["assigned_to"] else []
+        if performed_by:
+            person = _entity(performed_by, domains=("person",), name="Performed by")
+        else:
+            person = self.planner.done_by({"assigned_to": assigned}, plan or {}, actor, None)
         number = int(task["event_seq"] or 0) + 1
         event = await self.db.insert_row(
             MEVENTS,
@@ -1250,8 +1262,8 @@ class MaintenanceManager:
             part = await self.db.row(MPARTS, part_id)
             if part is not None:
                 restocks[part_id] = await self._check_restock(part, actor)
-        plan = await self.db.get_plan(task["plan_id"])
-        payload = {"uid": task_id, "name": task["name"], "object": obj["name"], "code": _code(obj, task, number), "method": method, "person": person, "user_name": actor.user_name, "next_due": changes["next_due"], "plan_id": task["plan_id"]}
+        earned = await self._award(task, f"{obj['name']}: {task['name']}", plan, person, actor)
+        payload = {"uid": task_id, "name": task["name"], "object": obj["name"], "code": _code(obj, task, number), "method": method, "person": person, "user_name": actor.user_name, "next_due": changes["next_due"], "plan_id": task["plan_id"], "points": earned["points"] if earned else 0}
         self.planner.fire(EVENT_MAINT_COMPLETED, self.planner.event_payload(plan, payload, "name", "object"))
         action_result = None
         action = task.get("on_complete_action")
@@ -1267,8 +1279,20 @@ class MaintenanceManager:
                     _LOGGER.warning("On-complete action for %s failed: %s", _code(obj, task), err)
         self.planner.notify([task["plan_id"]])
         updated = await self._task(task_id)
-        undo = {"task": task, "used": used, "restocks": restocks, "event_id": event["id"], "trigger_state": states_before, "salt_observation": salt_obs, "pending": None}
-        return {"event": self.event_view(event, {obj["id"]: obj}, {task_id: updated}), "task_id": task_id, "next_due": changes["next_due"], "undo": undo}
+        undo = {"task": task, "used": used, "restocks": restocks, "event_id": event["id"], "trigger_state": states_before, "salt_observation": salt_obs, "pending": None, "points_id": earned["id"] if earned else None}
+        return {"event": self.event_view(event, {obj["id"]: obj}, {task_id: updated}), "task_id": task_id, "next_due": changes["next_due"], "undo": undo, "points": earned}
+
+    async def _award(self, task: Mapping[str, Any], title: str, plan: Mapping[str, Any] | None, person: str | None, actor: Actor) -> dict[str, Any] | None:
+        """Chore points for a finished maintenance task that is worth some."""
+        rewards = self.planner.rewards
+        if rewards is None or not person:
+            return None
+        assigned = [task["assigned_to"]] if task["assigned_to"] else []
+        award = await rewards.award_for({"points": task["points"], "assigned_to": assigned}, plan, person)
+        if award is None:
+            return None
+        async with self.db.transaction():
+            return await rewards.tx_award(award, person, title, task["plan_id"], actor, to_utc_iso(self.now()))
 
     async def _undo_completion(self, payload: Mapping[str, Any], actor: Actor) -> dict[str, Any]:
         task = payload["task"]
@@ -1284,6 +1308,8 @@ class MaintenanceManager:
         for part_id, amount in payload["used"].items():
             await self.return_stock(part_id, amount, payload["restocks"].get(part_id))
         await self.db.delete_row(MEVENTS, payload["event_id"])
+        if payload.get("points_id"):
+            await self.db.delete_row(POINTS, payload["points_id"])
         if payload.get("salt_observation"):
             await self.db.delete_row(SALTOBS, payload["salt_observation"])
             obj = await self.db.row(MOBJECTS, task["object_id"])
@@ -1848,7 +1874,7 @@ class MaintenanceManager:
                 "id", "plan_id", "object_id", "number", "name", "category", "priority", "notes", "spec_note", "schedule_mode",
                 "interval_value", "interval_unit", "anchor_date", "next_due", "last_done", "warning_days", "warning_percent",
                 "schedule_time", "active_months", "trigger_logic", "assigned_to", "rotation", "nfc_tag_id", "require_nfc",
-                "notify_target", "manual_doc_id", "manual_page", "archived", "event_seq",
+                "notify_target", "manual_doc_id", "manual_page", "archived", "event_seq", "points",
             )},
             "on_complete_action": {k: v for k, v in task["on_complete_action"].items() if k != ACTION_CONFIGURED_BY} if task.get("on_complete_action") else None,
             "action_paused": bool(task.get("on_complete_action")) and not (task["on_complete_action"] or {}).get(ACTION_CONFIGURED_BY),

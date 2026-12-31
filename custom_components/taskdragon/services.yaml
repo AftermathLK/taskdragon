@@ -60,6 +60,12 @@ add_task:
           min: 1
           max: 600
           mode: box
+    points:
+      selector:
+        number:
+          min: 0
+          max: 10000
+          mode: box
     recurrence_rule:
       example: "FREQ=WEEKLY;BYDAY=TU"
       selector:
@@ -90,6 +96,10 @@ complete_task:
       default: true
       selector:
         boolean:
+    person:
+      selector:
+        entity:
+          domain: person
 
 snooze_task:
   fields:
@@ -244,6 +254,38 @@ mark_renewed:
           max: 1000000
           step: 0.01
           mode: box
+
+adjust_points:
+  fields:
+    person:
+      required: true
+      selector:
+        entity:
+          domain: person
+    points:
+      required: true
+      example: 10
+      selector:
+        number:
+          min: -10000
+          max: 10000
+          mode: box
+    reason:
+      example: "Helped Grandma"
+      selector:
+        text:
+
+redeem_reward:
+  fields:
+    reward:
+      required: true
+      example: "Movie night"
+      selector:
+        text:
+    person:
+      selector:
+        entity:
+          domain: person
 
 log_salt_level:
   fields:

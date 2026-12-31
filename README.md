@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <b>Chores, groceries, Mealie recipes, home maintenance, renewals, wishlists and gift plans with price tracking, trips and projects in one card.</b><br>
+  <b>Chores with points and rewards, groceries, Mealie recipes, home maintenance, renewals, wishlists and gift plans with price tracking, trips and projects in one card.</b><br>
   Local-first: no cloud, no add-on, no Docker. Everything lives in your Home Assistant.
 </p>
 
@@ -129,6 +129,13 @@ A **Wishlist & Gifts** category for everything that isn't groceries: a personal 
 - Tasks fall due on **rolling or planned intervals**, seasonal windows, or **sensor triggers**: thresholds, counters (gallons, miles, kWh), runtime hours, cycle counts and leak sensors. Feedback (*too early / just right / too late*) teaches TaskDragon a better interval.
 - Complete by tapping, scanning an **NFC tag** at the appliance, or a printed **QR code**. Print a **PDF service record** for any date range.
 - A **water softener** with a water meter gets a live salt estimate: level, gallons and days until refill, learned from what you see in the tank.
+
+### Points and rewards
+
+- Optional: chores earn **points**, and points buy **rewards that you make up**, like a movie night, a later bedtime or some allowance. Off until an administrator turns it on.
+- **Ask and approve** from the card or straight from the notification. Requests hold their points, and every point can be traced in the history.
+- Works on a **shared wall tablet**: it asks who did the chore, and lets people ask for rewards but not approve them.
+- **Who did what** shows how the work was split, next to an even share.
 
 ### Renewals
 

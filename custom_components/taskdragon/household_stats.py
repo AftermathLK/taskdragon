@@ -10,6 +10,7 @@ left out, the same boundary the native to-do entities keep.
 * Maintenance: overdue, due-soon and triggered tasks.
 * Pantry: items marked low or out, and items to use up soon.
 * Renewals: due within 30 days, overdue, and with a last day to cancel coming up. Prices are left out.
+* Points: each person's balance, while points are turned on.
 * Water softeners: the learned salt model (level, days until the refill warning
   and until empty).
 
@@ -41,6 +42,7 @@ from .const import (
     STOCK_OUT,
 )
 from .database import MOBJECTS, RENEWALS
+from .points import fair_share
 from .timeutil import parse_datetime, to_utc_iso
 from .use_by import use_soon
 
@@ -169,6 +171,7 @@ async def household_snapshot(db: Any, planner: Any, maintenance: Any, household:
             "to_decide_items": deciding[:LIST_LIMIT],
         },
         "softeners": softeners,
+        "points": await planner.rewards.sensor_data() if planner.rewards is not None else {},
     }
 
 
@@ -181,7 +184,8 @@ async def who_did_what(
     off. Shopping and packing items are left out (thirty groceries aren't thirty chores), and a
     checklist counts once, with its task. ``household`` people are listed even with nothing done.
     ``user_people`` maps user ids to person entities, for completions from before a user had a person.
-    ``automatic`` is what no person did: automations and Mealie.
+    ``automatic`` is what no person did: automations and Mealie. ``even`` is what everybody would have done
+    with the work split evenly, and ``points`` what each person earned (``None`` while points are off).
     """
     plans = [plan for plan in await db.list_plans(include_archived=True) if counts_toward_stats(plan)]
     hour = time(planner.rollover_hour)
@@ -202,6 +206,8 @@ async def who_did_what(
         return {"person": person, "name": name, "count": 0, "minutes": 0, "timed": 0, "chores": {}}
 
     people: dict[str, dict[str, Any]] = {person: entry(person, None) for person in household}
+    settings = await planner.rewards.settings() if planner.rewards is not None else None
+    earned = await db.points_earned(since, until) if settings and settings["enabled"] else None
     automatic = 0
     for row in rows:
         person = row["person_entity_id"] or user_people.get(row["user_id"] or "")
@@ -209,7 +215,8 @@ async def who_did_what(
             automatic += 1
             continue
         who = people.setdefault(person or f"user:{row['user_id']}", entry(person, None))
-        who["name"] = row["user_name"] or who["name"]
+        if user_people.get(row["user_id"] or "", person) == person:
+            who["name"] = row["user_name"] or who["name"]  # not the name of a parent who ticked it off for them
         who["count"] += 1
         if row["minutes"]:
             who["minutes"] += int(row["minutes"])
@@ -221,11 +228,13 @@ async def who_did_what(
         chores = sorted(who["chores"].values(), key=lambda c: (-c["count"], str(c["summary"]).casefold()))
         who["chores"] = chores[:TOP_CHORES]
         who["more"] = len(chores) - len(who["chores"])
+        who["points"] = earned.get(who["person"] or "", 0) if earned is not None else None
     return {
         "start": start.isoformat(),
         "end": end.isoformat(),
         "people": sorted(people.values(), key=lambda who: (-who["count"], -who["minutes"])),
         "count": sum(who["count"] for who in people.values()),
         "timed": sum(who["timed"] for who in people.values()),
+        "even": fair_share([who["count"] for who in people.values()]),
         "automatic": automatic,
     }

@@ -79,4 +79,6 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
         ],
         "mealie": async_redact_data(dict(coordinator.mealie_status), TO_REDACT),
         "household_size": len(coordinator.household()),
+        # Who takes part is left out; the number of entries is among the counts.
+        "points": {k: v for k, v in (await coordinator.rewards.settings()).items() if k != "people"},
     }

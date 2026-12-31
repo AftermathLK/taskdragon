@@ -180,7 +180,7 @@ async def test_an_existing_database_gains_the_columns(tmp_path, monkeypatch) -> 
     db = database.TaskDragonDB(path)
     await db.async_open()
     try:
-        assert await db.schema_version() == 11
+        assert await db.schema_version() == 12
         task = await db.get_task("t")
         assert (task["reminded_for"], task["remind_days_before"], task["early_reminded_for"]) == ("2026-10-27", None, None)
     finally:

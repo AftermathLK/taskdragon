@@ -32,6 +32,7 @@ from .coordinator import TaskDragonCoordinator
 from .database import MOBJECTS, MTASKS, RENEWALS
 from .mealie_client import MealieError
 from .planner import Actor, PlannerError
+from .points import MAX_COST, MAX_TASK_POINTS
 from .websocket_api import run_brain_dump
 
 SERVICE_PARSE_BRAIN_DUMP = "parse_brain_dump"
@@ -49,6 +50,8 @@ SERVICE_COMPLETE_MAINTENANCE = "complete_maintenance"
 SERVICE_LOG_SALT = "log_salt_level"
 SERVICE_CREATE_BACKUP = "create_backup"
 SERVICE_MARK_RENEWED = "mark_renewed"
+SERVICE_ADJUST_POINTS = "adjust_points"
+SERVICE_REDEEM_REWARD = "redeem_reward"
 
 PARSE_SCHEMA = vol.Schema(
     {
@@ -69,6 +72,7 @@ ADD_TASK_SCHEMA = vol.Schema(
         vol.Optional("assigned_to"): cv.entity_ids,
         vol.Optional("context_tags"): vol.All(cv.ensure_list, [cv.string]),
         vol.Optional("estimated_minutes"): vol.Coerce(int),
+        vol.Optional("points"): vol.All(vol.Coerce(int), vol.Range(min=0, max=MAX_TASK_POINTS)),
         vol.Optional("recurrence_rule"): cv.string,
         vol.Optional("recurrence_interval_days"): vol.Coerce(int),
         vol.Optional("shift_aware"): cv.boolean,
@@ -80,6 +84,7 @@ COMPLETE_SCHEMA = vol.Schema(
         vol.Exclusive("summary", "target"): cv.string,
         vol.Optional("plan"): cv.string,
         vol.Optional("completed", default=True): cv.boolean,
+        vol.Optional("person"): cv.entity_domain("person"),
     }
 )
 SNOOZE_SCHEMA = vol.Schema(
@@ -133,6 +138,14 @@ RENEWED_SCHEMA = vol.Schema(
         vol.Optional("amount"): vol.All(vol.Coerce(float), vol.Range(min=0)),
     }
 )
+ADJUST_SCHEMA = vol.Schema(
+    {
+        vol.Required("person"): cv.entity_domain("person"),
+        vol.Required("points"): vol.All(vol.Coerce(int), vol.Range(min=-MAX_COST, max=MAX_COST)),
+        vol.Optional("reason"): cv.string,
+    }
+)
+REDEEM_SCHEMA = vol.Schema({vol.Required("reward"): cv.string, vol.Optional("person"): cv.entity_domain("person")})
 TRIP_SCHEMA = vol.Schema(
     {
         vol.Required("plan"): cv.string,
@@ -184,7 +197,7 @@ def async_register_services(hass: HomeAssistant) -> None:
         actor = await coordinator.actor_for_user_id(call.context.user_id)
         plan = await _resolve_plan(coordinator, call.data["plan"], actor)
         data: dict[str, Any] = {"plan_id": plan["id"], "summary": call.data["summary"]}
-        for key in ("description", "priority", "time_of_day_bucket", "context_tags", "estimated_minutes", "shift_aware"):
+        for key in ("description", "priority", "time_of_day_bucket", "context_tags", "estimated_minutes", "points", "shift_aware"):
             if key in call.data:
                 data[key] = call.data[key]
         if "assigned_to" in call.data:
@@ -218,7 +231,7 @@ def async_register_services(hass: HomeAssistant) -> None:
                 raise ServiceValidationError(f"No task named '{call.data['summary']}'")
             uid = matches[0]["uid"]
         await _run(coordinator.planner.authorize(actor, tasks=[uid]))
-        result = await _run(coordinator.planner.set_completed(uid, call.data["completed"], actor))
+        result = await _run(coordinator.planner.set_completed(uid, call.data["completed"], actor, person=call.data.get("person")))
         return {"uid": uid, "status": result["task"]["status"], "next_due": result["next_due"], "unblocked": result["unblocked"]}
 
     async def snooze_task(call: ServiceCall) -> None:
@@ -347,6 +360,26 @@ def async_register_services(hass: HomeAssistant) -> None:
         return {"renewal_id": current["id"], "title": current["title"], "due_date": current["due_date"]}
 
     hass.services.async_register(DOMAIN, SERVICE_MARK_RENEWED, mark_renewed, RENEWED_SCHEMA, SupportsResponse.OPTIONAL)
+
+    async def adjust_points(call: ServiceCall) -> ServiceResponse:
+        coordinator = _coordinator(hass)
+        actor = await coordinator.actor_for_user_id(call.context.user_id)
+        result = await _run(coordinator.rewards.adjust(call.data["person"], call.data["points"], call.data.get("reason"), actor))
+        return {"person": result["person"], "points": result["points"]}
+
+    async def redeem_reward(call: ServiceCall) -> ServiceResponse:
+        coordinator = _coordinator(hass)
+        actor = await coordinator.actor_for_user_id(call.context.user_id)
+        wanted = call.data["reward"].strip()
+        rewards = (await coordinator.rewards.board(actor, limit=1)).get("rewards", [])
+        matches = [r for r in rewards if r["id"] == wanted] or [r for r in rewards if r["title"].casefold() == wanted.casefold()]
+        if len(matches) != 1:
+            raise ServiceValidationError(f"No single reward matches '{call.data['reward']}'")
+        result = await _run(coordinator.rewards.redeem(matches[0]["id"], call.data.get("person"), actor))
+        return {"entry_id": result["entry"]["id"], "granted": result["granted"], "points": result["points"]}
+
+    hass.services.async_register(DOMAIN, SERVICE_ADJUST_POINTS, adjust_points, ADJUST_SCHEMA, SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, SERVICE_REDEEM_REWARD, redeem_reward, REDEEM_SCHEMA, SupportsResponse.OPTIONAL)
 
     async def create_backup(call: ServiceCall) -> ServiceResponse:
         """A portable snapshot into <config>/backups/taskdragon (e.g. before an update); old ones are pruned.

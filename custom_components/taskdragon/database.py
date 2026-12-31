@@ -752,6 +752,48 @@ async def _raw_insert(conn: aiosqlite.Connection, table: _Table, data: dict[str,
     )
 
 
+# 1.8.0: chore points and rewards. The entries keep no foreign keys: what somebody earned outlives the
+# task, the list and the reward it was about.
+SCHEMA_V12 = """
+ALTER TABLE tasks ADD COLUMN points INTEGER;
+ALTER TABLE maint_tasks ADD COLUMN points INTEGER;
+
+CREATE TABLE IF NOT EXISTS rewards (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    cost INTEGER NOT NULL,
+    icon TEXT,
+    notes TEXT,
+    people TEXT NOT NULL DEFAULT '[]',
+    needs_approval INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS point_entries (
+    id TEXT PRIMARY KEY,
+    person_entity_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    points INTEGER NOT NULL,
+    title TEXT,
+    detail TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'done',
+    plan_id TEXT,
+    reward_id TEXT,
+    user_id TEXT,
+    user_name TEXT,
+    decided_by TEXT,
+    decided_at TEXT,
+    voided_at TEXT,
+    voided_by TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_points_person ON point_entries(person_entity_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_points_created ON point_entries(created_at);
+"""
+
+
 Migration = tuple[str, Callable[[aiosqlite.Connection], Awaitable[None]] | None]
 MIGRATIONS: tuple[Migration, ...] = (
     (SCHEMA_V1, None),
@@ -765,6 +807,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     (SCHEMA_V9, None),
     (SCHEMA_V10, None),
     (SCHEMA_V11, None),
+    (SCHEMA_V12, None),
 )
 # The first schema that portable backups (backup_manager.py) were written with.
 PORTABLE_MIN_SCHEMA = 4
@@ -853,7 +896,7 @@ TASKS = _Table(
         "sensor_entity_id", "sensor_mode", "sensor_threshold", "sensor_baseline",
         "streak", "external_id", "sync_hash", "synced_at", "extra", "created_at",
         "updated_at", "section_id", "trip_id", "is_repeatable", "remind_target", "remind_time",
-        "reminded_for", "remind_days_before", "early_reminded_for",
+        "reminded_for", "remind_days_before", "early_reminded_for", "points",
     ),
     json_fields=("context_tags", "assigned_to", "extra"),
     bool_fields=("shift_aware", "hide_when_blocked", "is_repeatable"),
@@ -925,7 +968,7 @@ MTASKS = _Table(
         "warning_days", "warning_percent", "schedule_time", "active_months", "triggers", "trigger_logic",
         "trigger_state", "assigned_to", "rotation", "nfc_tag_id", "require_nfc", "on_complete_action",
         "manual_doc_id", "manual_page", "last_status", "learning", "event_seq", "archived",
-        "created_at", "updated_at", "notify_target",
+        "created_at", "updated_at", "notify_target", "points",
     ),
     json_fields=("active_months", "triggers", "trigger_state", "rotation", "on_complete_action", "learning"),
     bool_fields=("require_nfc", "archived"),
@@ -1052,9 +1095,29 @@ RDOCS = _Table(
     ("id", "renewal_id", "title", "kind", "url", "sha256", "filename", "content_type", "size", "created_by", "created_at"),
 )
 
+REWARDS = _Table(
+    "rewards",
+    "id",
+    ("id", "title", "cost", "icon", "notes", "people", "needs_approval", "created_by", "created_at", "updated_at"),
+    json_fields=("people",),
+    bool_fields=("needs_approval",),
+    json_defaults={"people": []},
+)
+
+POINTS = _Table(
+    "point_entries",
+    "id",
+    (
+        "id", "person_entity_id", "kind", "points", "title", "detail", "status", "plan_id", "reward_id",
+        "user_id", "user_name", "decided_by", "decided_at", "voided_at", "voided_by", "created_at",
+    ),
+    json_fields=("detail",),
+    json_defaults={"detail": {}},
+)
+
 _TABLES = (
     PLANS, TASKS, PANTRY, SNOOZE, BOM, SECTIONS, TRIPS, MOBJECTS, MTASKS, MEVENTS, MPARTS, MDOCS, SALTOBS, MTASKPARTS, BARCODES,
-    HSECTIONS, HITEMS, HURLS, HPRICES, HDEALS, RENEWALS, REVENTS, RDOCS,
+    HSECTIONS, HITEMS, HURLS, HPRICES, HDEALS, RENEWALS, REVENTS, RDOCS, REWARDS, POINTS,
 )
 # Every identifier that may appear in generated SQL.
 _IDENTIFIERS = frozenset(
@@ -1620,6 +1683,8 @@ class TaskDragonDB:
             "renewals": "SELECT COUNT(*) FROM renewals",
             "renewal_events": "SELECT COUNT(*) FROM renewal_events",
             "renewal_documents": "SELECT COUNT(*) FROM renewal_documents",
+            "rewards": "SELECT COUNT(*) FROM rewards",
+            "point_entries": "SELECT COUNT(*) FROM point_entries",
         }
         out: dict[str, Any] = {}
         for name, sql in queries.items():
@@ -2095,6 +2160,39 @@ class TaskDragonDB:
             (first_iso, last_iso, *plan_ids),
         )
         return [dict(row) for row in rows]
+
+    # ------------------------------------------------------------------
+    # Points
+    # ------------------------------------------------------------------
+    async def point_totals(self, recent_since: str) -> dict[str, dict[str, int]]:
+        """Per person: the balance, what finished tasks earned since ``recent_since``, and requests waiting for an answer."""
+        rows = await self._fetchall(
+            "SELECT person_entity_id, SUM(points), SUM(CASE WHEN kind = 'chore' AND created_at >= ? THEN points ELSE 0 END), "
+            "SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) FROM point_entries "
+            "WHERE voided_at IS NULL AND status IN ('done', 'pending', 'approved') GROUP BY person_entity_id",
+            (recent_since,),
+        )
+        return {row[0]: {"points": int(row[1]), "recent": int(row[2]), "waiting": int(row[3])} for row in rows}
+
+    async def point_balance(self, person: str) -> int:
+        row = await self._fetchone(
+            "SELECT COALESCE(SUM(points), 0) FROM point_entries "
+            "WHERE person_entity_id = ? AND voided_at IS NULL AND status IN ('done', 'pending', 'approved')",
+            (person,),
+        )
+        return int(row[0]) if row else 0
+
+    async def points_earned(self, start_iso: str, end_iso: str) -> dict[str, int]:
+        """What finished tasks earned each person from ``start_iso`` until before ``end_iso``."""
+        rows = await self._fetchall(
+            "SELECT person_entity_id, SUM(points) FROM point_entries "
+            "WHERE kind = 'chore' AND voided_at IS NULL AND created_at >= ? AND created_at < ? GROUP BY person_entity_id",
+            (start_iso, end_iso),
+        )
+        return {row[0]: int(row[1]) for row in rows}
+
+    async def tx_delete_points(self, entry_id: str) -> None:
+        await self.conn.execute("DELETE FROM point_entries WHERE id = ?", (entry_id,))
 
     async def completion_counts_since(self, since_iso: str) -> dict[str, int]:
         rows = await self._fetchall(
