@@ -1978,6 +1978,14 @@ class MaintenanceManager:
             )
         return items
 
+    async def warranties(self, plan_id: str) -> list[dict[str, Any]]:
+        """Objects with a warranty end date, for the native calendar entity."""
+        return [
+            {"id": obj["id"], "name": obj["name"], "expires": obj["warranty_expiry_date"]}
+            for obj in await self.db.rows(MOBJECTS, {"plan_id": plan_id, "archived": 0})
+            if obj["warranty_expiry_date"]
+        ]
+
     async def history(
         self,
         *,

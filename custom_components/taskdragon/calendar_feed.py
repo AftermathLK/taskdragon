@@ -13,7 +13,8 @@ a read-only calendar:
   after both the current due date and today. Rolling tasks ("N days after it was
   done") only show the current due date, because the next one depends on when
   it really gets done.
-* Maintenance plans show each task's next due date as an all-day event.
+* Maintenance plans show each task's next due date, and the day each object's
+  warranty expires, as all-day events.
 * Packing plans also show their trips, from start to end date.
 
 Cook and prep tasks made from Mealie meal plans live on the chores plan, so
@@ -153,8 +154,11 @@ def task_events(
     return sort_events(events, tz)
 
 
-def maintenance_events(items: Iterable[Mapping[str, Any]], *, tz: tzinfo, start: datetime, end: datetime) -> list[FeedEvent]:
-    """All-day events for maintenance tasks' next due dates (rows from ``MaintenanceManager.todo_items``)."""
+def maintenance_events(
+    items: Iterable[Mapping[str, Any]], *, tz: tzinfo, start: datetime, end: datetime, warranties: Iterable[Mapping[str, Any]] = ()
+) -> list[FeedEvent]:
+    """All-day events for maintenance tasks' next due dates and objects' warranties
+    (rows from ``MaintenanceManager.todo_items`` and ``MaintenanceManager.warranties``)."""
     events = []
     for item in items:
         due = parse_date(item.get("due"))
@@ -163,6 +167,13 @@ def maintenance_events(items: Iterable[Mapping[str, Any]], *, tz: tzinfo, start:
         status = str(item.get("status") or "").replace("_", " ").title()
         description = " · ".join(part for part in (status, item.get("countdown")) if part) or None
         event = FeedEvent(item["id"], str(item["summary"]), due, due + timedelta(days=1), description)
+        if _overlaps(event, start, end, tz):
+            events.append(event)
+    for obj in warranties:
+        expires = parse_date(obj.get("expires"))
+        if expires is None:
+            continue
+        event = FeedEvent(f"warranty-{obj['id']}", f"{obj['name']}: warranty expires", expires, expires + timedelta(days=1), "Warranty")
         if _overlaps(event, start, end, tz):
             events.append(event)
     return sort_events(events, tz)

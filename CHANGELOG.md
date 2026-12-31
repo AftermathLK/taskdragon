@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.7 (2026-12-30)
+
+- **Remind me ahead of time.** A phone reminder can also go out 1 day to 2 months before the due date, at the same time of day (*Also remind* in the task editor). The reminder on the due date still follows. Handy for registrations, renewals and anything you need to start early. A repeating task you finished comes back on the list on the day of its early reminder, so you can do it then and tick it off.
+- **Warranty dates are on the maintenance calendar**, as an all-day event on the day an object's warranty expires.
+- Fixed: tapping **Snooze** on an old reminder, after the task had been moved to a later date, could use up the new date's reminder.
+
+The database gains two columns when you update. Going back to 1.6.6 keeps working, but backups made with 1.6.7 can only be restored in 1.6.7 or later.
+
 ## 1.6.6 (2026-12-30)
 
 Three small additions for chores and maintenance. No database changes.

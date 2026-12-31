@@ -129,7 +129,8 @@ class TaskDragonCalendar(CalendarEntity):
         tz = coordinator.tz
         if self._archetype == ARCHETYPE_MAINTENANCE:
             items = await coordinator.maintenance.manager.todo_items(self._plan_id)
-            return maintenance_events(items, tz=tz, start=start, end=end)
+            warranties = await coordinator.maintenance.manager.warranties(self._plan_id)
+            return maintenance_events(items, tz=tz, start=start, end=end, warranties=warranties)
         tasks = await coordinator.db.list_dated_tasks(self._plan_id, end.astimezone(tz).date().isoformat())
         trips = await coordinator.db.list_trips([self._plan_id]) if self._archetype == ARCHETYPE_PACKING else []
         return task_events(tasks, tz=tz, today=coordinator.planner.today(), start=start, end=end, trips=trips)

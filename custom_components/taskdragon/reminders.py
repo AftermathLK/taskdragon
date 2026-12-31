@@ -9,6 +9,9 @@ over to its next date. A calendar-repeating task nobody ticked off keeps its old
 due date, so it is announced again each day its schedule comes round
 (:func:`occurrence_date`) instead of going quiet until someone finishes it.
 
+``remind_days_before`` adds a reminder that many days ahead, at the same time of day,
+once per due date (``early_reminded_for``). The one on the due date still follows.
+
 Home Assistant only logs a push it couldn't deliver, so phones that can confirm
 a notification are asked to, and one that doesn't is sent it again
 (:data:`RETRY_AFTER`).
@@ -47,9 +50,11 @@ SNOOZE_MINUTES = 60
 # A reminder the phone hasn't confirmed is sent again this long after it first went out.
 RETRY_AFTER = (timedelta(minutes=2), timedelta(minutes=10))
 GIVE_UP_AFTER = timedelta(minutes=15)
-# In a task's ``extra``: the reminder that Snooze was tapped on, as ``{"for": occurrence date, "until": wake time}``.
+# In a task's ``extra``: the reminder that Snooze was tapped on, as ``{"for": occurrence date, "until": wake time}``,
+# with ``"early": True`` if it was the one ahead of the due date.
 SNOOZED_REMINDER = "snoozed_reminder"
 TAG_PREFIX = "taskdragon-task-"
+MAX_DAYS_BEFORE = 365
 
 WAIT = "wait"  # not yet time
 SEND = "send"  # time to send
@@ -76,6 +81,19 @@ def clean_time(value: Any) -> str | None:
     if match is None or int(match.group(1)) > 23 or int(match.group(2)) > 59:
         raise ValueError("Times look like 14:30")
     return f"{int(match.group(1)):02d}:{match.group(2)}"
+
+
+def clean_days_before(value: Any) -> int | None:
+    """How many days ahead to remind as well, or ``None`` for only on the due date."""
+    if value in (None, "", 0, "0"):
+        return None
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        days = 0
+    if not 1 <= days <= MAX_DAYS_BEFORE:
+        raise ValueError(f"Reminders can go out 1 to {MAX_DAYS_BEFORE} days before")
+    return days
 
 
 def reminder_clock(task: Mapping[str, Any], tz: tzinfo) -> time:
@@ -126,7 +144,7 @@ def snoozed_reminder(task: Mapping[str, Any], tz: tzinfo) -> tuple[date, datetim
     """
     saved = (task.get("extra") or {}).get(SNOOZED_REMINDER)
     due = parse_date(task.get("due_date"))
-    if not isinstance(saved, Mapping) or due is None or task.get("reminded_for"):
+    if not isinstance(saved, Mapping) or saved.get("early") or due is None or task.get("reminded_for"):
         return None
     occurrence, wake = parse_date(saved.get("for")), parse_datetime(saved.get("until"), tz)
     if occurrence is None or wake is None or occurrence < due:
@@ -157,20 +175,63 @@ def reminder_state(task: Mapping[str, Any], now: datetime, tz: tzinfo) -> str:
     return STALE if now - moment > STALE_AFTER else SEND
 
 
+def early_day(task: Mapping[str, Any]) -> date | None:
+    """The day the reminder ahead of the task's due date goes out, or ``None`` without one."""
+    due, days = parse_date(task.get("due_date")), task.get("remind_days_before")
+    return due - timedelta(days=int(days)) if due is not None and days else None
+
+
+def early_reminder(task: Mapping[str, Any], now: datetime, tz: tzinfo) -> date | None:
+    """The due date to announce ahead of time right now, or ``None``.
+
+    One that couldn't go out on its day (Home Assistant was off, the task was snoozed) goes out at the same
+    time on a later day, as long as that is still before the due date. A snoozed one is due when it wakes.
+    """
+    today = now.astimezone(tz).date()
+    first, due = early_day(task), parse_date(task.get("due_date"))
+    if first is None or not task.get("remind_target") or not first <= today < due or task.get("early_reminded_for") == due.isoformat():
+        return None
+    times = [datetime.combine(today, reminder_clock(task, tz), tzinfo=tz)]
+    saved = (task.get("extra") or {}).get(SNOOZED_REMINDER)
+    if isinstance(saved, Mapping) and saved.get("early") and saved.get("for") == due.isoformat():
+        wake = parse_datetime(saved.get("until"), tz)
+        if wake is not None:
+            if now < wake:
+                return None
+            times.append(wake)
+    return due if any(moment <= now <= moment + STALE_AFTER for moment in times) else None
+
+
+def early_already_past(task: Mapping[str, Any], now: datetime, tz: tzinfo, *, whole_day: bool = False) -> str | None:
+    """The due date to mark as announced, because the time to announce it ahead has gone by; otherwise ``None``.
+
+    With ``whole_day`` that day counts as gone by from its start: whoever just finished a weekly task
+    shouldn't get next week's early reminder an hour later.
+    """
+    first = early_day(task)
+    if first is None:
+        return None
+    local = now.astimezone(tz)
+    past = first <= local.date() if whole_day else datetime.combine(first, reminder_clock(task, tz), tzinfo=tz) <= now
+    return str(task["due_date"]) if past else None
+
+
 def already_past(task: Mapping[str, Any], now: datetime, tz: tzinfo) -> bool:
     """Whether the current occurrence's reminder time has gone by (a new or changed reminder skips it)."""
     moment = reminder_moment(task, tz, now.astimezone(tz).date())
     return moment is not None and moment <= now
 
 
-def reminder_text(task: Mapping[str, Any], plan_name: str | None, tz: tzinfo) -> tuple[str, str]:
-    """The notification's title and message."""
+def reminder_text(task: Mapping[str, Any], plan_name: str | None, tz: tzinfo, days_left: int = 0) -> tuple[str, str]:
+    """The notification's title and message. ``days_left`` is for one that goes out ahead of the due date."""
     title = str(task.get("summary") or "Task")[:120]
     when = "Due today"
     moment = parse_datetime(task.get("due_datetime"), tz)
     due = parse_date(task.get("due_date"))
     if moment is not None and due is not None and moment.astimezone(tz).date() == due:
         when = f"Due at {moment.astimezone(tz).strftime('%H:%M')}"
+    if days_left > 0 and due is not None:
+        when = "Due tomorrow" if days_left == 1 else f"Due in {days_left} days ({due.strftime('%b')} {due.day})"
     parts = [when]
     if task.get("recurrence_label"):
         parts.append(str(task["recurrence_label"]))

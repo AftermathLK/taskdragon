@@ -151,6 +151,7 @@ TASK_FIELDS: dict[Any, Any] = {
     vol.Optional("blocked_by"): IDS,
     vol.Optional("remind_target"): vol.Any(None, _text(140)),
     vol.Optional("remind_time"): vol.Any(None, _text(12)),
+    vol.Optional("remind_days_before"): vol.Any(None, vol.All(vol.Coerce(int), vol.Range(min=1, max=365))),
 }
 TASK_SCHEMA = vol.Schema(
     {

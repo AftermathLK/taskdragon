@@ -14,7 +14,7 @@
  * inject markup or script into the dashboard.
  */
 
-const TD_VERSION = "1.6.6";
+const TD_VERSION = "1.6.7";
 
 /* The TaskDragon emblem (an ouroboros dragon) as a Home Assistant icon set, so
  * `taskdragon:dragon` works in the sidebar, in <ha-icon> and in this card. */
@@ -385,6 +385,8 @@ const MAINT_TRIGGERS = [
 // The NFC tag picker's "Another tag ID…" choice.
 const NFC_OTHER = "__other";
 const MAINT_OBJECT_TYPES = [["generic", "Appliance / system"], ["water_softener", "Water softener"], ["vehicle", "Vehicle"], ["battery_fleet", "Battery fleet"]];
+/** "1 week before", for a reminder ahead of the due date. */
+const daysBefore = (n) => (n === 1 ? "1 day before" : n === 7 ? "1 week before" : n === 14 ? "2 weeks before" : `${n} days before`);
 const DOC_CATEGORIES_UI = ["manual", "invoice", "warranty", "photo", "other"];
 const DOC_ICONS = { manual: "mdi:book-open-variant", invoice: "mdi:receipt-text-outline", warranty: "mdi:shield-check-outline", photo: "mdi:image-outline", other: "mdi:file-outline" };
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -1200,6 +1202,7 @@ button.link:hover { background: color-mix(in srgb, var(--td-accent) 10%, transpa
 .task-row.swipe-armed::before { font-size: .95rem; }
 .icon-btn.on { color: var(--td-on-tonal); background: var(--td-tonal); }
 .remind-row { display: grid; grid-template-columns: minmax(0, 1fr) 124px; gap: 10px; align-items: end; }
+.remind-row .remind-early { grid-column: 1 / -1; }
 .remind-hint { margin-top: -4px; }
 .handle { cursor: grab; color: var(--td-muted); touch-action: none; width: 22px; height: 36px; display: inline-flex; align-items: center; justify-content: center; background: none; border: none; padding: 0; opacity: .5; flex: 0 0 auto; }
 .task-row:hover .handle { opacity: 1; }
@@ -2212,7 +2215,8 @@ class TaskDragonCard extends HTMLElement {
     if (task.recurrence_label) out.push(html`<span class="badge"><ha-icon icon="mdi:repeat"></ha-icon>${task.recurrence_label}</span>`);
     if (task.remind_target && task.status !== "completed") {
       const where = this._reminderLabel(task.remind_target);
-      out.push(html`<span class="badge" title="Reminder: ${where}"><ha-icon icon="mdi:bell-ring-outline"></ha-icon>${this._reminderClock(task)}</span>`);
+      const early = task.remind_days_before ? `, also ${daysBefore(task.remind_days_before)}` : "";
+      out.push(html`<span class="badge" title="Reminder: ${where}${early}"><ha-icon icon="mdi:bell-ring-outline"></ha-icon>${this._reminderClock(task)}</span>`);
     }
     if (task.streak > 1) out.push(html`<span class="badge streak">🔥 ${task.streak}</span>`);
     if (task.status === "blocked") {
@@ -6715,9 +6719,13 @@ class TaskDragonCard extends HTMLElement {
     return html`<div class="full remind-row">
         <label>Phone reminder<select name="remind_target" data-remind-target>${this._notifyOptionsHtml(current, people, "No reminder")}</select></label>
         <label>At<input type="time" name="remind_time" value="${t.remind_time || ""}" ${current ? "" : html`disabled`} aria-label="Reminder time"></label>
+        <label class="remind-early">Also remind<select name="remind_days_before" ${current ? "" : html`disabled`}>
+          <option value="">Only on the due date</option>${[...new Set([1, 2, 3, 7, 14, 30, 60, ...(t.remind_days_before ? [t.remind_days_before] : [])])]
+            .sort((a, b) => a - b)
+            .map((n) => html`<option value="${n}" ${n === t.remind_days_before ? html`selected` : ""}>${daysBefore(n)}</option>`)}</select></label>
       </div>
       <span class="lastdone full remind-hint">${this._hasPhones()
-        ? `On the due date at this time (empty: ${placeholder}), and again every time it repeats. The notification has Done and Snooze buttons.`
+        ? `On the due date at this time (empty: ${placeholder}), and again every time it repeats. An earlier one goes out at the same time of day; a repeating task you finished comes back on the list then. The notification has Done and Snooze buttons.`
         : "No phones found. Install the Home Assistant companion app on a phone and sign in to get reminders here."}</span>`;
   }
 
@@ -8842,9 +8850,8 @@ class TaskDragonCard extends HTMLElement {
     } else if (el.dataset?.quickSection) {
       this._ui.quickTarget = { ...(this._ui.quickTarget || {}), [el.dataset.quickSection]: el.value };
     } else if (el.dataset?.remindTarget !== undefined) {
-      // The reminder time only applies once a phone is picked.
-      const time = this.shadowRoot.querySelector('.task-form [name="remind_time"]');
-      if (time) time.disabled = !el.value;
+      // The time and the early reminder only apply once a phone is picked.
+      for (const node of this.shadowRoot.querySelectorAll('.task-form [name="remind_time"], .task-form [name="remind_days_before"]')) node.disabled = !el.value;
     } else if (el.name === "rec_kind") {
       const form = this.shadowRoot.querySelector(".task-form");
       for (const node of form.querySelectorAll(".rec")) node.hidden = !node.classList.contains(`rec-${el.value}`);
@@ -8997,6 +9004,7 @@ class TaskDragonCard extends HTMLElement {
     if (has("remind_target")) {
       t.remind_target = val("remind_target") || null;
       t.remind_time = t.remind_target ? val("remind_time") || null : null;
+      t.remind_days_before = t.remind_target ? Number(val("remind_days_before")) || null : null;
     }
     if (has("is_repeatable")) t.is_repeatable = !!form.querySelector('[name="is_repeatable"]').checked;
     if (has("sensor_entity_id")) {

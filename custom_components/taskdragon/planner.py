@@ -727,7 +727,7 @@ class Planner:
                     "config": rule["config"],
                     "label": describe_rule(rule["rule_type"], rule["config"]),
                 }
-            for internal in ("sync_hash", "synced_at", "status_before_snooze", "status_before_block", "external_id", "reminded_for"):
+            for internal in ("sync_hash", "synced_at", "status_before_snooze", "status_before_block", "external_id", "reminded_for", "early_reminded_for"):
                 task.pop(internal, None)
         visible = set(active_ids)
         trips = await self.db.list_trips(active_ids)
@@ -1127,6 +1127,8 @@ class Planner:
                 out["remind_target"] = reminders.clean_target(data["remind_target"])
             if "remind_time" in data:
                 out["remind_time"] = reminders.clean_time(data["remind_time"])
+            if "remind_days_before" in data:
+                out["remind_days_before"] = reminders.clean_days_before(data["remind_days_before"])
         except ValueError as err:
             raise PlannerError("invalid", str(err)) from err
         return out
@@ -1143,7 +1145,7 @@ class Planner:
         if target and target != (current or {}).get("remind_target"):
             if self.reminder_allowed is not None and not self.reminder_allowed(target, actor):
                 raise PlannerError("invalid", "Pick a phone from the list (other notify services need an administrator)")
-        keys = ("remind_target", "remind_time", "due_date", "due_datetime", "time_of_day_bucket")
+        keys = ("remind_target", "remind_time", "remind_days_before", "due_date", "due_datetime", "time_of_day_bucket")
         if current is not None and not any(k in fields and fields[k] != current.get(k) for k in keys):
             return
         merged = {**(current or {}), **fields}
@@ -1153,12 +1155,14 @@ class Planner:
         occurrence = reminders.occurrence_date(merged, now.astimezone(self.tz).date())
         past = occurrence is not None and reminders.already_past(merged, now, self.tz)
         fields["reminded_for"] = occurrence.isoformat() if past else None
+        fields["early_reminded_for"] = reminders.early_already_past(merged, now, self.tz)
         extra = merged.get("extra") or {}
         if reminders.SNOOZED_REMINDER in extra:
             fields["extra"] = {key: value for key, value in extra.items() if key != reminders.SNOOZED_REMINDER}
 
     async def due_reminders(self) -> list[dict[str, Any]]:
-        """Tasks whose reminder should go out now, each with the ``remind_for`` date to mark it with.
+        """Tasks whose reminder should go out now, each with the ``remind_for`` date to mark it with
+        and the ``days_left`` until then, which is 0 unless it goes out ahead of the due date.
 
         Late ones are marked handled here without being returned.
         """
@@ -1168,12 +1172,16 @@ class Planner:
         due: list[dict[str, Any]] = []
         stale: dict[str, dict[str, Any]] = {}
         for task in candidates:
+            early = reminders.early_reminder(task, now, self.tz)
+            if early is not None:
+                due.append(task | {"remind_for": early.isoformat(), "days_left": (early - today).days})
+                continue
             state = reminders.reminder_state(task, now, self.tz)
             if state not in (reminders.SEND, reminders.STALE):
                 continue
             task["remind_for"] = reminders.next_reminder(task, self.tz, today)[0].isoformat()
             if state == reminders.SEND:
-                due.append(task)
+                due.append(task | {"days_left": 0})
             else:
                 stale[task["uid"]] = {"reminded_for": task["remind_for"]}
         if stale:
@@ -1182,14 +1190,24 @@ class Planner:
             task["recurrence_label"] = recurrence.describe(task["recurrence_mode"], task["recurrence_rule"], task["recurrence_interval_days"])
         return due
 
-    async def mark_reminded(self, uid: str, remind_for: str | None) -> None:
-        await self.db.update_tasks({uid: {"reminded_for": remind_for}}, touch=False)
+    async def mark_reminded(self, uid: str, remind_for: str | None, *, early: bool = False) -> None:
+        await self.db.update_tasks({uid: {"early_reminded_for" if early else "reminded_for": remind_for}}, touch=False)
 
     async def snooze_reminder(self, uid: str, until: datetime, actor: Actor = SYSTEM) -> None:
         """Snooze a task from its notification: the reminder goes out again when the task wakes."""
         task = await self._require_task(uid)
+        today = self.now().astimezone(self.tz).date()
+        due = parse_date(task["due_date"])
+        if due is not None and due > today:
+            # The one ahead of the due date. It must not count as the due date's own reminder, which still has to come.
+            await self.snooze_until(uid, until, actor)
+            if task["remind_days_before"]:
+                saved = {"for": due.isoformat(), "until": to_utc_iso(until), "early": True}
+                extra = {**(task.get("extra") or {}), reminders.SNOOZED_REMINDER: saved}
+                await self.db.update_tasks({uid: {"early_reminded_for": None, "extra": extra}}, touch=False)
+            return
         already = reminders.snoozed_reminder(task, self.tz)
-        occurrence = task["reminded_for"] or (already[0] if already else reminders.occurrence_date(task, self.now().astimezone(self.tz).date()))
+        occurrence = task["reminded_for"] or (already[0] if already else reminders.occurrence_date(task, today))
         await self.snooze_until(uid, until, actor)
         extra = {**(task.get("extra") or {}), reminders.SNOOZED_REMINDER: {"for": str(occurrence), "until": to_utc_iso(until)}}
         await self.db.update_tasks({uid: {"reminded_for": None, "extra": extra}}, touch=False)
@@ -1569,6 +1587,7 @@ class Planner:
             "prev_due_datetime": task["due_datetime"],
             "prev_streak": task["streak"],
             "prev_kanban": task["kanban_column"],
+            "prev_early_reminded_for": task["early_reminded_for"],
             "children": [],
         }
         changes: dict[str, Any] = {
@@ -1605,6 +1624,7 @@ class Planner:
                     if local_due
                     else None
                 )
+                changes["early_reminded_for"] = reminders.early_already_past({**task, **changes}, self.now(), self.tz, whole_day=True)
 
         async with self.db.transaction():
             # Checked again under the writer lock: a second tap, another phone or a reminder
@@ -1688,6 +1708,8 @@ class Planner:
             changes["due_date"] = undo.get("prev_due_date")
             changes["due_datetime"] = undo.get("prev_due_datetime")
             changes["streak"] = int(undo.get("prev_streak") or 0)
+            if "prev_early_reminded_for" in undo:
+                changes["early_reminded_for"] = undo["prev_early_reminded_for"]
             if undo.get("prev_status") in (STATUS_IN_PROCESS, STATUS_NEEDS_ACTION):
                 prev_status = undo["prev_status"]
             if plan.get("archetype") == ARCHETYPE_PROJECTS and task["parent_uid"] is None:
@@ -1751,6 +1773,7 @@ class Planner:
                 "snoozed_until": None,
                 "kanban_column": KANBAN_READY if task["kanban_column"] == KANBAN_IN_PROGRESS else task["kanban_column"],
             }
+            changes["early_reminded_for"] = reminders.early_already_past({**task, **changes}, self.now(), self.tz, whole_day=True)
             children = [child for child in await self.db.descendants(uid) if child["status"] == STATUS_COMPLETED]
             undo = {
                 "uid": uid,
@@ -1802,7 +1825,7 @@ class Planner:
         return changes
 
     async def process_rollover(self) -> int:
-        """Re-open recurring tasks whose next due date has arrived; reset broken streaks."""
+        """Re-open recurring tasks whose next due date (or its early reminder) has arrived; reset broken streaks."""
         today_iso = self.today().isoformat()
         plans = await self._plans_map()
         updates: dict[str, dict[str, Any]] = {}

@@ -500,7 +500,8 @@ class TaskDragonCoordinator:
         confirming = self._confirming_phones() if due else {}
         for task in due:
             # Marked first: a failing notify service must not repeat the reminder every minute.
-            await self.planner.mark_reminded(task["uid"], task["remind_for"])
+            early = task["days_left"] > 0
+            await self.planner.mark_reminded(task["uid"], task["remind_for"], early=early)
             plan = await self.db.get_plan(task["plan_id"])
             if plan is None:
                 continue
@@ -508,7 +509,7 @@ class TaskDragonCoordinator:
             if not services:
                 _LOGGER.warning("No phone to send the reminder for task %s to: nobody it's for has the Home Assistant app set up", task["uid"])
                 continue
-            title, message = reminder_text(task, plan["name"], self.tz)
+            title, message = reminder_text(task, plan["name"], self.tz, task["days_left"])
             data = notification_data(task["uid"], f"/{PANEL_URL_PATH}?task={task['uid']}")
             for service in services:
                 payload = {"title": title, "message": message, "data": data}
@@ -517,6 +518,7 @@ class TaskDragonCoordinator:
                     self._unconfirmed[task["uid"], service] = {
                         "payload": payload,
                         "remind_for": task["remind_for"],
+                        "marked_in": "early_reminded_for" if early else "reminded_for",
                         "user_id": confirming[service],
                         "sent_at": dt_util.utcnow(),
                         "retries": 0,
@@ -566,7 +568,7 @@ class TaskDragonCoordinator:
         for (uid, service), sent in list(self._unconfirmed.items()):
             waited = now - sent["sent_at"]
             task = await self.db.get_task(uid)
-            if task is None or task["status"] not in OPEN_STATUSES or task["reminded_for"] != sent["remind_for"]:
+            if task is None or task["status"] not in OPEN_STATUSES or task[sent["marked_in"]] != sent["remind_for"]:
                 self._unconfirmed.pop((uid, service), None)  # done, snoozed or rescheduled meanwhile
             elif waited >= GIVE_UP_AFTER:
                 self._unconfirmed.pop((uid, service), None)

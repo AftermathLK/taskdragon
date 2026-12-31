@@ -561,6 +561,13 @@ ALTER TABLE pantry_items ADD COLUMN use_by TEXT;
 """
 
 
+# 1.6.7: a reminder some days ahead of the due date, and the due date it last went out for.
+SCHEMA_V9 = """
+ALTER TABLE tasks ADD COLUMN remind_days_before INTEGER;
+ALTER TABLE tasks ADD COLUMN early_reminded_for TEXT;
+"""
+
+
 async def _migrate_v3_data(conn: aiosqlite.Connection) -> None:
     """Move 1.1 "home maintenance" list items into the asset model.
 
@@ -683,6 +690,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     (SCHEMA_V6, None),
     (SCHEMA_V7, None),
     (SCHEMA_V8, None),
+    (SCHEMA_V9, None),
 )
 # The first schema that portable backups (backup_manager.py) were written with.
 PORTABLE_MIN_SCHEMA = 4
@@ -771,7 +779,7 @@ TASKS = _Table(
         "sensor_entity_id", "sensor_mode", "sensor_threshold", "sensor_baseline",
         "streak", "external_id", "sync_hash", "synced_at", "extra", "created_at",
         "updated_at", "section_id", "trip_id", "is_repeatable", "remind_target", "remind_time",
-        "reminded_for",
+        "reminded_for", "remind_days_before", "early_reminded_for",
     ),
     json_fields=("context_tags", "assigned_to", "extra"),
     bool_fields=("shift_aware", "hide_when_blocked", "is_repeatable"),
@@ -972,6 +980,13 @@ def _ident(name: str) -> str:
 def _marks(count: int) -> str:
     """``?, ?, ?`` for an ``IN (...)`` list of ``count`` parameters."""
     return ", ".join("?" for _ in range(int(count)))
+
+
+# The day of a task's early reminder has come (one parameter: today) and it hasn't been sent for this due date.
+_EARLY_REMINDER_DUE = (
+    "remind_target IS NOT NULL AND remind_days_before IS NOT NULL AND early_reminded_for IS NOT due_date "
+    "AND date(due_date, '-' || remind_days_before || ' days') <= ?"
+)
 
 
 class TaskDragonDB:
@@ -1794,10 +1809,11 @@ class TaskDragonDB:
         return [TASKS.decode(row) for row in rows]
 
     async def due_recurring_completed(self, today_iso: str) -> list[dict[str, Any]]:
+        """Finished repeating tasks to open again: their next date has come, or the day of its early reminder has."""
         rows = await self._fetchall(
             "SELECT * FROM tasks WHERE status = 'completed' AND recurrence_mode != 'none' "
-            "AND due_date IS NOT NULL AND due_date <= ?",
-            (today_iso,),
+            "AND due_date IS NOT NULL AND (due_date <= ? OR (parent_uid IS NULL AND " + _EARLY_REMINDER_DUE + "))",
+            (today_iso, today_iso),
         )
         return [TASKS.decode(row) for row in rows]
 
@@ -1805,12 +1821,14 @@ class TaskDragonDB:
         """Open top-level tasks with a phone reminder whose due date has come and that may not be reminded for yet.
 
         A calendar-repeating task stays a candidate after its due date was announced, because it comes round again.
+        Also those whose due date is still ahead, but whose early reminder's day has come.
         """
         rows = await self._fetchall(
             "SELECT * FROM tasks WHERE remind_target IS NOT NULL AND parent_uid IS NULL "
-            "AND status IN ('needs_action', 'in_process') AND due_date IS NOT NULL AND due_date <= ? "
-            "AND (reminded_for IS NULL OR reminded_for != due_date OR (recurrence_mode = 'calendar' AND due_date < ?))",
-            (today_iso, today_iso),
+            "AND status IN ('needs_action', 'in_process') AND due_date IS NOT NULL AND ((due_date <= ? "
+            "AND (reminded_for IS NULL OR reminded_for != due_date OR (recurrence_mode = 'calendar' AND due_date < ?))) "
+            "OR (due_date > ? AND " + _EARLY_REMINDER_DUE + "))",
+            (today_iso, today_iso, today_iso, today_iso),
         )
         return [TASKS.decode(row) for row in rows]
 
